@@ -149,9 +149,52 @@ activemq-data/
 # SageMath parsed files
 *.sage.py
 
-# Environments
+# Local environment files and safe templates
 .env
+.env.*
+.env-*
+*.env
 .envrc
+.envrc.*
+!.env.example
+!.env.*.example
+!*.env.example
+
+# Local API keys and credentials
+api[-_]key
+api[-_]key.*
+api[-_]keys
+api[-_]keys.*
+apikey.*
+apikeys.*
+.api[-_]key*
+secrets.json
+secrets.toml
+secrets.yaml
+secrets.yml
+secrets.local.*
+credentials.json
+credentials.toml
+credentials.yaml
+credentials.yml
+credentials.local.*
+.secrets/
+.credentials/
+.aws/credentials
+*.key
+*.pem
+*.p12
+*.pfx
+
+# JavaScript build and test artifacts
+.next/
+node_modules/
+*.tsbuildinfo
+next-env.d.ts
+test-results/
+playwright-report/
+
+# Python virtual environments
 .venv
 env/
 venv/
