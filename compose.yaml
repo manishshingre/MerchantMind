@@ -31,9 +31,9 @@ services:
     <<: *api
     environment:
       <<: *api-environment
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_CLASSIFICATION_MODEL: ${OPENAI_CLASSIFICATION_MODEL:-gpt-4.1-mini}
-      OPENAI_RESEARCH_MODEL: ${OPENAI_RESEARCH_MODEL:-gpt-5.4-mini}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_CLASSIFICATION_MODEL: ${GROQ_CLASSIFICATION_MODEL:-openai/gpt-oss-20b}
+      GROQ_RESEARCH_MODEL: ${GROQ_RESEARCH_MODEL:-openai/gpt-oss-20b}
     depends_on:
       migrate:
         condition: service_completed_successfully

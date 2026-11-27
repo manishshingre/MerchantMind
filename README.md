@@ -41,12 +41,22 @@ The merchant's `/transactions` and `/stock-observations` routes return events vi
 
 Open [Business profile](http://localhost:3000/business-profile) after seeding the demo. Choose the bakery or salon and review its prefilled hours and catalogue. Enter a description, choose a growth objective, and review the offer limits. Catalogue margin updates from the entered price and cost. Save the draft, then select and confirm a business category. Changing the saved description clears the previous confirmation.
 
-To get a live suggestion, configure `OPENAI_API_KEY` in `.env` and run `docker compose up -d api` to reload the API configuration. `OPENAI_CLASSIFICATION_MODEL` defaults to `gpt-4.1-mini`. Only the description and taxonomy are sent to the classifier. If the suggestion fails or the description is ambiguous, the saved draft stays available and you can confirm a manually selected category.
+### Enable Groq for the live demo
+
+Create a key in your [Groq Console](https://console.groq.com/keys). Keep your Groq organization on the Free plan for the demo. In the repository root, create `.env` from `.env.example` if needed, then set `GROQ_API_KEY` in that Git-ignored file.
+
+```dotenv
+GROQ_API_KEY=your_groq_key_here
+GROQ_CLASSIFICATION_MODEL=openai/gpt-oss-20b
+GROQ_RESEARCH_MODEL=openai/gpt-oss-20b
+```
+
+Run `docker compose up --build -d --wait` to build the Groq integration. After changing the key, run `docker compose up -d --wait api` to reload the API configuration. The classifier sends only the description and taxonomy to Groq. If a suggestion fails or is ambiguous, the saved draft stays available for manual category selection.
 
 With a key configured, run the isolated live classification smoke test for both merchant descriptions.
 
 ```sh
-docker compose exec -e MERCHANTMIND_TEST_POSTGRES=1 -e MERCHANTMIND_LIVE_CLASSIFICATION=1 api python -m pytest -q -k live_openai_classification
+docker compose exec -e MERCHANTMIND_TEST_POSTGRES=1 -e MERCHANTMIND_LIVE_CLASSIFICATION=1 api python -m pytest -q -k live_groq_classification
 ```
 
 ## View growth insights and research
@@ -55,14 +65,16 @@ Open [Growth insights](http://localhost:3000/growth-insights) and switch between
 
 Insights cover the eight weeks ending at the merchant's demo clock. Average basket is itemized sales divided by orders, rounded to the nearest paise. Hourly rates use the current operating schedule and include open hours with zero orders. The slow-hour threshold is below 70% of the median hourly rate, with at least four open hours of observation for each compared slot. A pairing needs at least five shared orders and a lift above 1. The customer segments split identified buyers by visits in the eight-week period and whether their last visit was within the past 28 days.
 
-Confirm a category in Business profile to unlock research for the category and selected objective. The panel shows curated playbook ideas immediately. Use **Search public sources** to run OpenAI web search with `OPENAI_API_KEY` configured. `OPENAI_RESEARCH_MODEL` defaults to `gpt-5.4-mini`. Live results keep their source URLs and actual UTC retrieval time. The cache is shared by taxonomy version, category, and objective for seven days. **Refresh public research** requests a fresh search. If it fails, the panel labels the outage and shows cached research when available or the curated playbook.
+Confirm a category in Business profile to unlock research. **Search public sources** makes two Groq calls, one to find evidence with Groq's browser search and one to extract structured strategies. Both default to GPT-OSS 20B. The server builds citations from source URLs returned by the search tool. Live results keep those URLs, their provider, and the actual UTC retrieval time. The cache is shared by taxonomy version, category, and objective for seven days.
+
+**Refresh public research** requests a fresh search. The app retries once when Groq reports a short rate-limit wait. If the request still fails, browser search is unavailable on the project, or the search returns no verifiable sources, the panel shows cached research or the curated playbook. Run the live smoke tests with your Free-plan key to verify browser search for the project.
 
 To run both opt-in live provider checks against isolated data with a configured key:
 
 ```sh
 docker compose exec -e MERCHANTMIND_TEST_POSTGRES=1 \
   -e MERCHANTMIND_LIVE_CLASSIFICATION=1 -e MERCHANTMIND_LIVE_RESEARCH=1 \
-  api python -m pytest -q -k 'live_openai'
+  api python -m pytest -q -k 'live_groq'
 ```
 
 ## Rehearse the Stage 1 demo
@@ -75,7 +87,7 @@ docker compose exec -e MERCHANTMIND_TEST_POSTGRES=1 \
 
 **Guardrails** shows the current thresholds and links back to the editable profile. **Reset merchant demo** clears that merchant's onboarding and campaign history and restores its fixtures and clock. Public research cache entries are shared by category and objective.
 
-For the live judging flow, configure the OpenAI key and verify both live checks above, then run a fresh search for each category. Every campaign send remains simulated.
+For the live judging flow, configure the Groq key and verify both live checks above, then run a fresh search for each category. Every campaign send remains simulated.
 
 ## Checks
 

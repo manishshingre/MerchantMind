@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from logging import getLogger
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
@@ -16,6 +17,7 @@ from .research_provider import ResearchContext, ResearchProvider, ResearchUnavai
 
 
 CACHE_TTL = timedelta(days=7)
+logger = getLogger(__name__)
 router = APIRouter(prefix="/api/v1/merchants", tags=["category research"], dependencies=[Depends(require_demo_mode)])
 Provider = Annotated[ResearchProvider | None, Depends(get_research_provider)]
 
@@ -116,7 +118,10 @@ def refresh_research(merchant_id: str, request: ResearchRefresh, db: Database, p
         strategies = provider.search(context)
         if not strategies or any(strategy.source_url is None for strategy in strategies):
             raise ResearchUnavailable
-    except ResearchUnavailable:
+    except ResearchUnavailable as error:
+        if provider is not None:
+            reason = type(error.__cause__).__name__ if error.__cause__ else str(error)
+            logger.warning("Research provider unavailable for %s (%s).", context.category_id, reason or "no sourced strategies")
         with db.connect() as connection:
             return view(context, "provider_unavailable", read_cached(connection, context))
 

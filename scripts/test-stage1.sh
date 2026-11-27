@@ -7,7 +7,7 @@ export API_PORT="${E2E_API_PORT:-8003}"
 export DASHBOARD_PORT="${E2E_DASHBOARD_PORT:-3003}"
 export E2E_API_URL="http://127.0.0.1:$API_PORT"
 export E2E_DASHBOARD_URL="http://127.0.0.1:$DASHBOARD_PORT"
-export DEMO_MODE=true OPENAI_API_KEY=
+export DEMO_MODE=true GROQ_API_KEY=
 
 cleanup() {
   docker compose -p "$project" down --volumes

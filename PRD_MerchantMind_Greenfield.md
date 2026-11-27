@@ -6,7 +6,7 @@
 
 MerchantMind is a business growth partner for small Indian merchants. It learns what a merchant sells, identifies opportunities in their data, and ranks category-specific strategies by their expected impact. The merchant approves each campaign. MerchantMind then measures incremental contribution profit against a control and uses the result to improve its next recommendation.
 
-The first milestone is a **Paytm hackathon demo of a provider-agnostic product**. A bakery owner and a salon owner can each complete the full loop in English using seeded merchant data, live OpenAI classification and web research, and simulated activation and delivery. The demo succeeds when a reviewer can see why the businesses receive different recommendations, how approval controls delivery, and how a measured outcome changes a subsequent ranking. The synthetic results demonstrate the workflow and provide a reproducible evaluation dataset.
+The first milestone is a **Paytm hackathon demo of a provider-agnostic product**. A bakery owner and a salon owner can each complete the full loop in English using seeded merchant data, live Groq classification and web research, and simulated activation and delivery. The demo succeeds when a reviewer can see why the businesses receive different recommendations, how approval controls delivery, and how a measured outcome changes a subsequent ranking. The synthetic results demonstrate the workflow and provide a reproducible evaluation dataset.
 
 The product serves owners who need to answer three questions quickly. What should I try? What could it cost and earn? Did it actually help? Contribution profit is the economic gate for every offer, including offers aimed at revenue, basket size, retention, or reducing waste.
 
@@ -14,7 +14,7 @@ The product serves owners who need to answer three questions quickly. What shoul
 
 ### Stage 1 · Hackathon demo
 
-Use Python and FastAPI for the API and analytics, Next.js with TypeScript, Tailwind and Recharts for the responsive dashboard, and PostgreSQL with SQLAlchemy and Alembic for storage and migrations. Run locally with Docker Compose. Keep classification and research behind separate provider interfaces with OpenAI as the first implementation. Keep campaign delivery behind a simulated adapter. Automated tests use deterministic provider fakes. A separate live smoke test verifies both AI interfaces.
+Use Python and FastAPI for the API and analytics, Next.js with TypeScript, Tailwind and Recharts for the responsive dashboard, and PostgreSQL with SQLAlchemy and Alembic for storage and migrations. Run locally with Docker Compose. Keep classification and research behind separate provider interfaces with Groq as the Stage 1 provider. Keep campaign delivery behind a simulated adapter. Automated tests use deterministic provider fakes. A separate live smoke test verifies both AI interfaces.
 
 Implement the following tasks in dependency order. Each task ends with a runnable or testable result.
 

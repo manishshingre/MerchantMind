@@ -22,6 +22,7 @@ export function ResearchPanel({ merchantId, initial }: { merchantId: string; ini
   const [research, setResearch] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const provider = research.provider === "groq" ? "Groq" : research.provider === "openai" ? "OpenAI" : null;
 
   async function refresh() {
     setBusy(true);
@@ -75,6 +76,7 @@ export function ResearchPanel({ merchantId, initial }: { merchantId: string; ini
       {research.provenance && (
         <p className="mt-3 text-sm font-medium text-emerald-900">
           {provenanceLabels[research.provenance]}
+          {provider && <> · {provider}</>}
           {research.retrieved_at && (
             <> · Retrieved <time dateTime={research.retrieved_at}>{new Date(research.retrieved_at).toISOString().slice(0, 16).replace("T", " ")} UTC</time></>
           )}
