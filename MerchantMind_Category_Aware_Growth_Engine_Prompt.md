@@ -1,4 +1,4 @@
-# Feature Enhancement: Category-Aware AI Business Growth & Dynamic Offer Recommendation Engine
+# Feature Enhancement: Category-Aware AI Business Growth & Dynamic Offer Recommendation Engine (not to be used)
 
 You are working on **MerchantMind**, an AI-powered business partner for
 small and medium-sized merchants. I want to significantly enhance its

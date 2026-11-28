@@ -1,4 +1,4 @@
-# PRD: MerchantMind — AI Business Partner for Paytm Merchants
+# PRD: MerchantMind — AI Business Partner for Paytm Merchants (not to be used)
 
 | | |
 |---|---|
