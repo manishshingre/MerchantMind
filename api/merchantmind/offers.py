@@ -40,7 +40,7 @@ QUIET_START, QUIET_END = time(9), time(20)
 
 class Evidence(BaseModel):
     detail: str
-    source: Literal["synthetic_demo", "category_prior", "curated", "public_research"]
+    source: Literal["synthetic_demo", "category_prior", "curated", "public_research", "timesfm", "historical_baseline"]
     source_url: str | None = None
 
 
@@ -375,7 +375,8 @@ OBSERVED_ITEMS = {"dairy_repeat", "kirana_loyalty", "objective_revenue", "object
                   "objective_win_back", "objective_retention", "objective_slow"}
 
 
-def generate_candidates(connection: Connection, profile: BusinessProfile, as_of: datetime, horizon: datetime):
+def generate_candidates(connection: Connection, profile: BusinessProfile, as_of: datetime, horizon: datetime,
+                        demand_forecast=None):
     if profile.category_id is None:
         return [], ["Confirm your business category in Business profile to generate recommendations."]
     dining = profile.category_id in DINING_CATEGORIES
@@ -435,6 +436,19 @@ def generate_candidates(connection: Connection, profile: BusinessProfile, as_of:
     ranked, blocked = [], []
     zone = ZoneInfo(profile.timezone)
     observed_days = len({order.occurred_at.astimezone(zone).date() for order in orders})
+    forecast_hours = []
+    if demand_forecast is not None:
+        for point in demand_forecast.hours:
+            start_at = datetime.fromisoformat(point.starts_at)
+            local = start_at.astimezone(zone)
+            local_end = (start_at + timedelta(hours=1)).astimezone(zone)
+            opening = next((entry for entry in profile.operating_hours if entry.weekday == local.weekday()), None)
+            if (opening and as_of < start_at and start_at + timedelta(hours=1) <= horizon
+                    and local.date() == local_end.date()
+                    and max(opening.opens_at, QUIET_START) <= local.time() < local_end.time()
+                    and local_end.time() <= min(opening.closes_at, QUIET_END)):
+                forecast_hours.append((start_at, point))
+        forecast_hours.sort(key=lambda entry: (entry[1].orders, entry[0]))
 
     for kind in strategies:
         title, objectives, segment, prior = PLAYBOOK[kind]
@@ -524,7 +538,9 @@ def generate_candidates(connection: Connection, profile: BusinessProfile, as_of:
             elif capacity_window is not None:
                 start, end = capacity_window
             else:
-                window = next((value for row in hours if (value := next_window(profile, as_of, horizon, row.hour))), None)
+                window = ((forecast_hours[0][0], forecast_hours[0][0] + timedelta(hours=1))
+                          if forecast_hours else
+                          next((value for row in hours if (value := next_window(profile, as_of, horizon, row.hour))), None))
                 if window is None:
                     blocked.append(f"{title}: no eligible operating window remains in the demo.")
                     continue
@@ -537,11 +553,13 @@ def generate_candidates(connection: Connection, profile: BusinessProfile, as_of:
                 continue
             local = start.astimezone(zone)
             row = next((row for row in baselines if row.hour == local.hour), None)
-            expected_orders = row.orders_per_open_hour if row else 0
+            forecast_point = next((point for timestamp, point in forecast_hours if timestamp <= start < timestamp + timedelta(hours=1)), None)
+            expected_orders = forecast_point.orders if forecast_point else (row.orders_per_open_hour if row else 0)
+            capacity_orders = max(expected_orders, forecast_point.p90) if forecast_point else expected_orders
             hour = next((entry for entry in profile.operating_hours if entry.weekday == local.weekday()), None)
             capacity = hour.capacity_per_hour if hour else 0
             slot_count = sum(slot.arm == "treatment" for slot in slots) if switchback else 1
-            cap = min(profile.guardrails.redemption_cap, spare_redemptions(capacity, expected_orders, start, end) * slot_count)
+            cap = min(profile.guardrails.redemption_cap, spare_redemptions(capacity, capacity_orders, start, end) * slot_count)
             if kind in ("clearance", "apparel_clearance"):
                 cap = min(cap, stock["quantity_on_hand"])
 
@@ -555,6 +573,10 @@ def generate_candidates(connection: Connection, profile: BusinessProfile, as_of:
                     detail=f"Only {observed_days} days with orders. The forecast uses a conservative category prior.",
                     source="category_prior",
                 ))
+            if forecast_point:
+                evidence.append(Evidence(detail=f"TimesFM 3.0 forecasts about {floor(expected_orders + .5)} orders in this hour (P10–P90 {floor(forecast_point.p10)}–{ceil(forecast_point.p90)}); capacity uses the unrounded upper estimate.", source="timesfm"))
+            else:
+                evidence.append(Evidence(detail="TimesFM forecast unavailable for this window; uses historical hourly demand.", source="historical_baseline"))
             pair = pairs_by_items.get(frozenset(item.id for item in selected))
             if pair:
                 evidence.append(Evidence(detail=f"{pair.together_orders} orders included both items.", source="synthetic_demo"))
@@ -591,7 +613,7 @@ def generate_candidates(connection: Connection, profile: BusinessProfile, as_of:
                 if orders and hour else .20,
                 incremental_purchase_probability=min(.92, prior * (1 + weight / 100) * demand_weight) if orders else prior * .55,
                 basket_upgrade_probability=.65 if kind in ("add_on", "menu_add_on") else .45 if len(selected) > 1 else 0,
-                expected_slot_orders=expected_orders, learning_preference=weight,
+                expected_slot_orders=capacity_orders, learning_preference=weight,
             )
             audience = [] if switchback else eligible_customers(connection, profile.merchant_id, segment, as_of, start, orders)
             treatment_size = min(TARGET_PER_ARM, len(audience) // 2)

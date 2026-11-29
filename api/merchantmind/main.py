@@ -15,6 +15,8 @@ from .partner import router as partner_router
 from .profiles import router as profile_router
 from .research import router as research_router
 from .scorecard import router as scorecard_router
+from .demand_forecast import router as demand_forecast_router
+from .partner_agent import router as agent_partner_router
 
 
 class Liveness(BaseModel):
@@ -35,6 +37,8 @@ app.include_router(workflow_router)
 app.include_router(partner_router)
 app.include_router(copy_router)
 app.include_router(scorecard_router)
+app.include_router(demand_forecast_router)
+app.include_router(agent_partner_router)
 
 
 @app.get("/api/v1/health/live", tags=["health"])

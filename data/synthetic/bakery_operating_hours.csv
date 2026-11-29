@@ -1,0 +1,8 @@
+merchant_id,weekday,opens_at,closes_at,capacity_per_hour
+bakery,0,08:00:00,20:00:00,20
+bakery,1,08:00:00,20:00:00,20
+bakery,2,08:00:00,20:00:00,20
+bakery,3,08:00:00,20:00:00,20
+bakery,4,08:00:00,20:00:00,20
+bakery,5,08:00:00,20:00:00,20
+bakery,6,08:00:00,20:00:00,20

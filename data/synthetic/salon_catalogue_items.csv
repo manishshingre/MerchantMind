@@ -1,0 +1,5 @@
+merchant_id,kind,id,name,price_paise,cost_paise
+salon,service,haircut,Haircut,35000,12500
+salon,service,beard-trim,Beard trim,16000,5000
+salon,service,hair-wash,Hair wash,18000,6500
+salon,service,head-massage,Head massage,29000,11000

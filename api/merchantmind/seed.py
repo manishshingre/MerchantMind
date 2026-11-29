@@ -243,13 +243,17 @@ def fixture_rows(fixture: Fixture) -> dict:
     return rows
 
 
-def write_fixture(connection: Connection, fixture: Fixture) -> None:
-    for table, rows in fixture_rows(fixture).items():
+def write_rows(connection: Connection, fixture_data: dict) -> None:
+    for table, rows in fixture_data.items():
         if rows:
             statement = insert(table).on_conflict_do_nothing(
                 index_elements=list(table.primary_key.columns)
             )
             connection.execute(statement, rows)
+
+
+def write_fixture(connection: Connection, fixture: Fixture) -> None:
+    write_rows(connection, fixture_rows(fixture))
 
 
 def seed_demo(db: Engine) -> None:

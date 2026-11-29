@@ -123,8 +123,10 @@ def advance_clock(merchant_id: str, request: AdvanceClock, db: Database) -> Demo
 def reset_demo(merchant_id: str, request: ResetDemo, db: Database) -> DemoClock:
     from .profiles import find_merchant
     from .seed import FIXTURES, write_fixture
+    from .realistic_demo import REALISTIC_FIXTURES, realistic_rows
+    from .seed import write_rows
 
-    fixture = next((fixture for fixture in FIXTURES if fixture.id == merchant_id), None)
+    fixture = next((fixture for fixture in (*FIXTURES, *REALISTIC_FIXTURES) if fixture.id == merchant_id), None)
     if fixture is None:
         raise HTTPException(404, "Demo fixture not found")
     with db.begin() as connection:
@@ -137,7 +139,10 @@ def reset_demo(merchant_id: str, request: ResetDemo, db: Database) -> DemoClock:
             models.customers, models.catalogue_items, models.operating_hours, models.demo_clocks,
         ):
             connection.execute(delete(table).where(table.c.merchant_id == merchant_id))
-        write_fixture(connection, fixture)
+        if fixture in REALISTIC_FIXTURES:
+            write_rows(connection, realistic_rows(fixture))
+        else:
+            write_fixture(connection, fixture)
         return get_clock(connection, merchant_id)
 
 

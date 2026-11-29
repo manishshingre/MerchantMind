@@ -1,0 +1,6 @@
+merchant_id,kind,id,name,price_paise,cost_paise
+bakery-realistic,product,croissant,Butter croissant,9000,3500
+bakery-realistic,product,coffee,Filter coffee,6500,2000
+bakery-realistic,product,sourdough,Sourdough loaf,18500,8200
+bakery-realistic,product,bun,Cardamom bun,7000,2800
+bakery-realistic,product,brownie,Chocolate brownie,8500,3300

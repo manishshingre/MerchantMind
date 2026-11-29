@@ -2,6 +2,27 @@
 
 import { api } from "../api-client";
 
+export async function getDemandForecast(merchantId: string) {
+  try {
+    const data = await api<{ model: string; source: string; history_hours: number; hours: { starts_at: string; orders: number; p10: number; p90: number; is_open: boolean; open_from: string | null; open_until: string | null }[] }>(
+      `/merchants/${encodeURIComponent(merchantId)}/demand-forecast`, "GET", undefined, 310000);
+    return { ok: true as const, data };
+  } catch (error) {
+    return { ok: false as const, error: error instanceof Error ? error.message : "Forecast unavailable." };
+  }
+}
+
+export async function getForecastBacktest(merchantId: string) {
+  try {
+    const data = await api<{ days: number; open_hours: number; timesfm_mae_orders: number | null;
+      weekly_naive_mae_orders: number | null; p10_p90_coverage: number | null; note: string }>(
+      `/merchants/${encodeURIComponent(merchantId)}/forecast-backtest`, "GET", undefined, 310000);
+    return { ok: true as const, data };
+  } catch (error) {
+    return { ok: false as const, error: error instanceof Error ? error.message : "Backtest unavailable." };
+  }
+}
+
 type Action =
   | { kind: "generate"; explore?: boolean }
   | { kind: "decision"; id: string; version: number; decision: "approve" | "edit" | "reject"; key: string;
@@ -16,7 +37,7 @@ export async function runAction(merchantId: string, action: Action) {
   try {
     switch (action.kind) {
       case "generate":
-        await api(`${merchant}/recommendations/generate`, "POST", { explore: action.explore ?? false });
+        await api(`${merchant}/recommendations/generate`, "POST", { explore: action.explore ?? false }, 310000);
         break;
       case "decision":
         await api(`${merchant}/recommendations/${encodeURIComponent(action.id)}/decision`, "POST", {

@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 import type { Profile } from "../business-profile/types";
-import { runAction } from "./actions";
+import { getDemandForecast, getForecastBacktest, runAction } from "./actions";
+import { Partner } from "./agent-partner";
 import type { Audit, Campaign, Forecast, Inbox, Merchant, Recommendation, SwitchbackSlot, Tab } from "./types";
 
 const panel = "min-w-0 rounded-xl border border-emerald-950/10 bg-white p-4 sm:p-6";
@@ -14,6 +15,7 @@ const secondary = "rounded-md border border-emerald-950/25 px-3 py-2 text-sm fon
 const field = "block w-full rounded-md border border-emerald-950/25 bg-white px-2 py-1.5";
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 const date = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
+const time = new Intl.DateTimeFormat("en-IN", { timeStyle: "short", timeZone: "Asia/Kolkata" });
 
 function rupees(value: number | null) {
   return value === null ? "Unavailable" : money.format(value / 100);
@@ -241,6 +243,10 @@ export function Workspace({ tab, merchant, profile, inbox, campaigns }: {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ error: boolean; message: string }>();
+  const [demand, setDemand] = useState<Awaited<ReturnType<typeof getDemandForecast>>>();
+  const [forecastBusy, setForecastBusy] = useState(false);
+  const [backtest, setBacktest] = useState<Awaited<ReturnType<typeof getForecastBacktest>>>();
+  const [backtestBusy, setBacktestBusy] = useState(false);
   const query = `?merchant=${encodeURIComponent(merchant.id)}`;
 
   async function run(action: Action, success: string) {
@@ -284,7 +290,34 @@ export function Workspace({ tab, merchant, profile, inbox, campaigns }: {
           {notice?.message ?? "Working…"}
         </p>
       )}
+      <Partner merchantId={merchant.id} />
       {tab === "today" && (
+        <>
+        <section className={panel}>
+          <h2 className="text-lg font-semibold">Your growth partner</h2>
+          <p className="mt-2 text-sm">I can forecast upcoming demand and help you review offers. Forecasts use synthetic demo orders and are estimates, not guaranteed sales.</p>
+          <button className={`${primary} mt-3`} disabled={forecastBusy} onClick={async () => {
+            setForecastBusy(true);
+            try { setDemand(await getDemandForecast(merchant.id)); } finally { setForecastBusy(false); }
+          }}>{forecastBusy ? "Forecasting… first load may take several minutes" : "Forecast the next 24 hours"}</button>
+          {demand && !demand.ok && <p role="alert" className="mt-3 text-sm text-amber-800">{demand.error}</p>}
+          {demand?.ok && <div className="mt-4 text-sm">
+            <p>TimesFM 3.0 · {demand.data.history_hours} hours of synthetic history · Open periods only</p>
+            <p className="mt-1">Orders are rounded estimates. P10–P90 is the model’s possible range, rounded outward; it is not a guarantee.</p>
+            <div className="mt-2 max-h-64 overflow-auto"><table className="w-full text-left"><thead><tr><th>Open period (IST)</th><th>Estimated orders</th><th>P10–P90</th></tr></thead>
+              <tbody>{demand.data.hours.filter(row => row.is_open).map(row => <tr key={row.starts_at}><td>{localDate(row.open_from ?? row.starts_at)}{row.open_until ? ` – ${time.format(new Date(row.open_until))}` : ""}</td><td>About {Math.round(row.orders)}</td><td>{Math.floor(row.p10)}–{Math.ceil(row.p90)}</td></tr>)}</tbody>
+            </table></div>
+            {!demand.data.hours.some(row => row.is_open) && <p className="mt-2">The store is closed throughout the forecast window.</p>}
+            <p className="mt-3">Review the available offers under <Link className="underline" href={`${query}&tab=recommendations`}>Recommendations</Link>. Their profit estimates use a separate model.</p>
+          </div>}
+          <button className={`${secondary} mt-3 ml-2`} disabled={backtestBusy} onClick={async () => {
+            setBacktestBusy(true);
+            try { setBacktest(await getForecastBacktest(merchant.id)); } finally { setBacktestBusy(false); }
+          }}>{backtestBusy ? "Checking past forecasts…" : "Check forecast accuracy"}</button>
+          {backtest && !backtest.ok && <p role="alert" className="mt-2 text-sm text-amber-800">{backtest.error}</p>}
+          {backtest?.ok && <p className="mt-2 text-sm">Last {backtest.data.days} days, {backtest.data.open_hours} open hours: TimesFM average error {backtest.data.timesfm_mae_orders ?? "unavailable"} orders/hour;
+            same hour last week {backtest.data.weekly_naive_mae_orders ?? "unavailable"}. Model P10–P90 covered {backtest.data.p10_p90_coverage === null ? "an unavailable share of" : `${Math.round(backtest.data.p10_p90_coverage * 100)}% of`} observed hours. {backtest.data.note}</p>}
+        </section>
         <section className={panel}>
           <h2 className="text-lg font-semibold">What to do next</h2>
           <ul className="mt-3 space-y-3 text-sm">
@@ -296,6 +329,7 @@ export function Workspace({ tab, merchant, profile, inbox, campaigns }: {
             <li><Link className="font-medium text-emerald-800 underline" href={`${query}&tab=campaigns`}>Campaigns</Link> · {campaigns.length} experiments</li>
           </ul>
         </section>
+        </>
       )}
       {tab === "recommendations" && (
         <>
