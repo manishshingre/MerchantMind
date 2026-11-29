@@ -17,6 +17,7 @@ from .experiments import Scenario
 from .offers import LOW_SAMPLE_PER_ARM, TARGET_PER_ARM, Candidate, Forecast, eligible_customers, generate_candidates, guardrail_issues, score, stable_seed
 from .profile_schemas import BasisPoints
 from .profiles import find_merchant, load_profile
+from .demand_forecast import forecast as get_demand_forecast
 
 
 router = APIRouter(prefix="/api/v1/merchants", tags=["recommendations and campaigns"], dependencies=[Depends(require_demo_mode)])
@@ -100,10 +101,24 @@ def list_recommendations(merchant_id: str, db: Database) -> Inbox:
 
 @router.post("/{merchant_id}/recommendations/generate")
 def generate(merchant_id: str, db: Database) -> Inbox:
+    try:
+        demand = get_demand_forecast(merchant_id, db)
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        demand = None
+    return generate_with_forecast(merchant_id, db, demand)
+
+
+def generate_with_forecast(merchant_id: str, db: Database, demand) -> Inbox:
+    """Create drafts using a previously obtained demand forecast (or a labelled fallback)."""
     with db.begin() as connection:
         profile = load_profile(connection, find_merchant(connection, merchant_id, write=True))
         clock = get_clock(connection, merchant_id)
-        ranked, blocked = generate_candidates(connection, profile, clock.as_of, clock.available_through)
+        if demand and ((demand.as_of and datetime.fromisoformat(demand.as_of) != clock.as_of)
+                       or (demand.profile_version is not None and demand.profile_version != profile.version)):
+            demand = None
+        ranked, blocked = generate_candidates(connection, profile, clock.as_of, clock.available_through, demand)
         feasible = []
         for candidate, forecast in ranked:
             issues = reservation_issues(connection, profile, candidate)

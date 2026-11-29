@@ -17,6 +17,10 @@ from merchantmind.seed import INITIAL_TIME
 def client(seeded_database, monkeypatch):
     monkeypatch.setattr(config, "DEMO_MODE", True)
     monkeypatch.setitem(app.dependency_overrides, get_engine, lambda: seeded_database)
+    def unavailable(*args, **kwargs):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=503, detail="Forecast unavailable")
+    monkeypatch.setattr("merchantmind.growth_workflow.get_demand_forecast", unavailable)
     with TestClient(app) as instance:
         yield instance
 

@@ -34,6 +34,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_CLASSIFICATION_MODEL: ${OPENAI_CLASSIFICATION_MODEL:-gpt-4.1-mini}
       OPENAI_RESEARCH_MODEL: ${OPENAI_RESEARCH_MODEL:-gpt-5.4-mini}
+      OPENAI_PARTNER_MODEL: ${OPENAI_PARTNER_MODEL:-gpt-4.1-mini}
+      OPENAI_AGENT_MODEL: ${OPENAI_AGENT_MODEL:-gpt-4.1-mini}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -55,5 +57,12 @@ services:
     ports:
       - "127.0.0.1:${DASHBOARD_PORT:-3000}:3000"
 
+  forecast:
+    profiles: ["forecast"]
+    build: ./forecast
+    volumes:
+      - model-cache:/model-cache
+
 volumes:
   postgres-data:
+  model-cache:
