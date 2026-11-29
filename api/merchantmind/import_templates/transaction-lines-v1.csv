@@ -1,0 +1,3 @@
+order_id,line_id,occurred_at,customer_id,item_id,quantity,unit_price_paise,unit_cost_paise
+900001,1,2026-11-01T10:30:00+05:30,,croissant,2,9000,3500
+900001,2,2026-11-01T10:30:00+05:30,,coffee,1,6500,

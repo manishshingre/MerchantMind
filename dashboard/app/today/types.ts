@@ -76,5 +76,6 @@ export type Campaign = {
   activated_slots?: number;
   delivery_mode: "simulated";
   result: Measurement | null;
+  observed_transaction_ids: number[] | null;
   audit: Audit[];
 };

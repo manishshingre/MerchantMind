@@ -291,6 +291,16 @@ campaign_results = Table(
     ForeignKeyConstraint(["merchant_id", "campaign_id"], ["campaigns.merchant_id", "campaigns.id"]),
 )
 
+campaign_observations = Table(
+    "campaign_observations", metadata,
+    Column("merchant_id", String(64), primary_key=True),
+    Column("campaign_id", String(64), primary_key=True),
+    Column("transaction_ids", JSONB, nullable=False),
+    Column("delivered_count", Integer, nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(["merchant_id", "campaign_id"], ["campaigns.merchant_id", "campaigns.id"]),
+)
+
 offer_posteriors = Table(
     "offer_posteriors", metadata, merchant_key(),
     Column("category_id", String(64), primary_key=True),

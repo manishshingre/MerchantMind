@@ -1,6 +1,7 @@
 """Supervisor graph coordinating scoped MerchantMind specialist graphs."""
 import logging
 import math
+import json
 from datetime import datetime
 from typing import Any, TypedDict
 from zoneinfo import ZoneInfo
@@ -15,6 +16,9 @@ from .guardrails import build_guardrails_agent
 from .insights import build_insights_agent
 from .offers import build_offer_agent
 from .research import build_research_agent
+from .learning import build_learning_agent
+from .base import build_model
+from langchain_core.messages import HumanMessage, SystemMessage
 from ..partner_agent import money, route
 from ..profiles import read_profile
 
@@ -33,6 +37,7 @@ class SupervisorState(TypedDict, total=False):
     limits: dict[str, Any] | None
     offers: dict[str, Any] | None
     research: dict[str, Any] | None
+    learning: dict[str, Any] | None
     warnings: list[str]
     answer: str
     link: str | None
@@ -48,8 +53,9 @@ class MerchantOrchestrator:
         self.guardrails_agent = build_guardrails_agent(db)
         self.offer_agent = build_offer_agent(db)
         self.research_agent = build_research_agent(db)
+        self.learning_agent = build_learning_agent(db)
         graph = StateGraph(SupervisorState)
-        for name in ("supervisor", "insights", "forecast", "research", "guardrails", "offers", "respond"):
+        for name in ("supervisor", "insights", "forecast", "research", "guardrails", "learning", "offers", "respond"):
             graph.add_node(name, getattr(self, f"_{name}"))
         graph.add_edge(START, "supervisor")
         graph.add_conditional_edges("supervisor", self._route, {
@@ -61,8 +67,9 @@ class MerchantOrchestrator:
                                     {"research": "research", "respond": "respond"})
         graph.add_conditional_edges("research", lambda s: "guardrails" if s["intent"] == "recommendations" and not s.get("model_failed") else "respond",
                                     {"guardrails": "guardrails", "respond": "respond"})
-        graph.add_conditional_edges("guardrails", lambda s: "offers" if s["intent"] == "recommendations" and not s.get("model_failed") else "respond",
-                                    {"offers": "offers", "respond": "respond"})
+        graph.add_conditional_edges("guardrails", lambda s: "learning" if s["intent"] == "recommendations" and not s.get("model_failed") else "respond",
+                                    {"learning": "learning", "respond": "respond"})
+        graph.add_conditional_edges("learning", lambda s: "offers" if not s.get("model_failed") else "respond", {"offers": "offers", "respond": "respond"})
         graph.add_edge("offers", "respond")
         graph.add_edge("respond", END)
         self.graph = graph.compile()
@@ -76,9 +83,7 @@ class MerchantOrchestrator:
         intent, source = route(state["question"], state.get("history", []))
         # Offer questions need the full workflow, including a demand forecast.
         text = state["question"].lower()
-        if intent == "forecast" and any(word in text for word in ("offer", "recommend", "promotion")):
-            intent = "recommendations"
-        elif intent == "help" and any(word in text for word in ("research", "playbook", "sources")):
+        if intent == "help" and any(word in text for word in ("research", "playbook", "sources")):
             intent = "research"
         profile = read_profile(state["merchant_id"], self.db).model_dump(mode="json")
         self._emit("Supervisor", "completed", f"Selected {intent.replace('_', ' ')} workflow.")
@@ -129,6 +134,8 @@ class MerchantOrchestrator:
             detail = (f"Maximum discount {output['max_discount_bps'] / 100:g}%; "
                       f"campaign budget {money(output['budget_paise'])}; "
                       f"redemption cap {output['redemption_cap']}.")
+        elif name == "Learning agent":
+            detail = f"Reviewed response evidence from {len(output['campaigns'])} campaigns."
         else:
             count = sum(item["status"] == "pending" for item in output["recommendations"])
             detail = (f"Prepared {count} pending offer draft{'s' if count != 1 else ''} for review."
@@ -147,6 +154,9 @@ class MerchantOrchestrator:
 
     def _research(self, state):
         return self._run(state, "Research agent", "research", self.research_agent, "Reviewing available category strategies and sources.")
+
+    def _learning(self, state):
+        return self._run(state, "Learning agent", "learning", self.learning_agent, "Reviewing recorded campaign responses.")
 
     def _offers(self, state):
         if not state["profile"].get("category_id"):
@@ -222,5 +232,17 @@ class MerchantOrchestrator:
                 link = "recommendations"
         else:
             answer = "I can help with forecasts, sales insights, offer drafts and limits. I cannot approve or send a campaign; use the recommendation controls to decide."
+        if not state.get("model_failed") and intent == "insights" and state.get("insights"):
+            try:
+                data = state["insights"]
+                evidence = {key: data.get(key) for key in ("scorecard", "recent_campaigns", "order_count", "sales_paise", "slow_slots", "customer_segments")}
+                response = build_model().invoke([
+                    SystemMessage(content="Answer the merchant's question concisely in plain language using only the supplied evidence. Sales growth is basis points: divide by 100 for percent. Money is in paise: divide by 100 for rupees. Compare 28-day periods when relevant. Do not infer causation from correlation or claim simulated outcomes are real. Missing evidence means unknown: never claim an unrecorded factor had no effect. Distinguish campaign responses, inferred incremental sales and overall sales growth. Give one useful next step. Do not claim campaigns were sent or approved."),
+                    HumanMessage(content=json.dumps({"question": state["question"], "evidence": evidence}, default=str)),
+                ])
+                if isinstance(response.content, str) and response.content.strip():
+                    answer = response.content
+            except Exception:
+                logger.warning("Could not synthesize grounded insights answer")
         self._emit("Supervisor", "completed", "Answer ready. No campaign was approved or sent.")
         return {"answer": answer, "link": link}

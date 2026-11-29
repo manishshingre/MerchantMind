@@ -1,4 +1,5 @@
 from typing import Annotated, Literal
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Response, status
 from pydantic import BaseModel
@@ -17,6 +18,8 @@ from .research import router as research_router
 from .scorecard import router as scorecard_router
 from .demand_forecast import router as demand_forecast_router
 from .partner_agent import router as agent_partner_router
+from .csv_sync import start_sync, router as csv_sync_router
+from .import_preview import router as import_preview_router
 
 
 class Liveness(BaseModel):
@@ -28,7 +31,18 @@ class Readiness(BaseModel):
     database: Literal["ok", "unavailable"]
 
 
-app = FastAPI(title="MerchantMind API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    stop, worker = start_sync()
+    yield
+    stop.set()
+    if worker:
+        worker.join(timeout=5)
+
+
+app = FastAPI(title="MerchantMind API", version="0.1.0", lifespan=lifespan)
+app.include_router(csv_sync_router)
+app.include_router(import_preview_router)
 app.include_router(demo_router)
 app.include_router(profile_router)
 app.include_router(insights_router)

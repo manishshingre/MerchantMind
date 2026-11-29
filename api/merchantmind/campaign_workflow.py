@@ -53,6 +53,7 @@ class CampaignDetail(BaseModel):
     result: Measurement | None = None
     audit: list[AuditEvent]
     activated_slots: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    observed_transaction_ids: list[int] | None = None
 
 
 def audit(connection: Connection, merchant_id: str, entity_id: str, event: str, at: datetime, **detail) -> None:
@@ -76,6 +77,10 @@ def campaign_detail(connection: Connection, merchant_id: str, row: RowMapping) -
     result = connection.scalar(select(results.c.result).where(
         results.c.merchant_id == merchant_id, results.c.campaign_id == campaign_id,
     ))
+    observed = connection.scalar(select(models.campaign_observations.c.transaction_ids).where(
+        models.campaign_observations.c.merchant_id == merchant_id,
+        models.campaign_observations.c.campaign_id == campaign_id,
+    ))
     events = connection.execute(select(events).where(
         events.c.merchant_id == merchant_id,
         events.c.entity_id.in_([campaign_id, row["snapshot"]["recommendation_id"]]),
@@ -86,7 +91,7 @@ def campaign_detail(connection: Connection, merchant_id: str, row: RowMapping) -
                   "holdout": sum(slot["arm"] == "control" for slot in slot_plan)}
     return CampaignDetail(
         **row, treatment_count=counts.get("treatment", 0), holdout_count=counts.get("holdout", 0),
-        delivered_count=delivered, result=result, audit=events,
+        delivered_count=delivered, result=result, audit=events, observed_transaction_ids=observed,
         activated_slots=sum(event["event"] == "switchback_activated" for event in events) if slot_plan else None,
     )
 
@@ -153,12 +158,87 @@ def assigned(connection: Connection, campaign: RowMapping) -> dict[str, str]:
     )).all())
 
 
+def refresh_observed_results(connection: Connection, merchant_id: str, campaign_id: str | None = None) -> None:
+    """Remeasure completed observed campaigns after sales or confirmed redemptions change."""
+    campaigns, results = models.campaigns, models.campaign_results
+    query = select(campaigns).where(campaigns.c.merchant_id == merchant_id,
+        campaigns.c.scenario.in_(["observed", "synthetic"]), campaigns.c.status == "completed")
+    if campaign_id is not None:
+        query = query.where(campaigns.c.id == campaign_id)
+    for campaign in connection.execute(query.with_for_update()).mappings().all():
+        candidate = CampaignSnapshot.model_validate(campaign["snapshot"]).candidate
+        if candidate.switchback_slots:
+            result = measure_switchback(connection, merchant_id, campaign["id"], candidate,
+                switchback_activations(connection, campaign), campaign["minimum_per_arm"], "observed", campaign["integrity_issue"])
+        else:
+            deliveries = models.delivery_events
+            delivered = set(connection.scalars(select(deliveries.c.customer_id).where(
+                deliveries.c.merchant_id == merchant_id, deliveries.c.campaign_id == campaign["id"])))
+            observation = connection.execute(select(models.campaign_observations).where(
+                models.campaign_observations.c.merchant_id == merchant_id,
+                models.campaign_observations.c.campaign_id == campaign["id"])).mappings().one_or_none()
+            ids = observation["transaction_ids"] if observation else []
+            if ids:
+                tx = models.transactions
+                rows = connection.execute(select(tx).where(tx.c.merchant_id == merchant_id, tx.c.id.in_(ids))).mappings().all()
+                matches = set(connection.scalars(select(models.transaction_items.c.transaction_id).where(
+                    models.transaction_items.c.merchant_id == merchant_id,
+                    models.transaction_items.c.transaction_id.in_(ids),
+                    models.transaction_items.c.item_id.in_([item.id for item in candidate.items]))))
+                if len(rows) != len(ids) or matches != set(ids) or any(
+                    row["customer_id"] not in delivered or not campaign["starts_at"] <= row["occurred_at"] < campaign["ends_at"] for row in rows
+                ) or len({row["customer_id"] for row in rows}) != len(rows):
+                    raise ValueError("A confirmed redemption no longer matches its campaign transaction")
+            result = measure(connection, merchant_id, campaign["id"], candidate, assigned(connection, campaign),
+                delivered, campaign["minimum_per_arm"], "observed", campaign["integrity_issue"])
+            result.redemptions = len(ids)
+            result.discount_spend_paise = len(ids) * candidate.discount_paise
+        connection.execute(update(results).where(results.c.merchant_id == merchant_id,
+            results.c.campaign_id == campaign["id"]).values(result=result.model_dump(mode="json")))
+
+
+def generate_synthetic_purchases(connection: Connection, campaign: RowMapping, candidate: Candidate) -> list[int]:
+    """Generate reproducible demo purchases, linked to the delivered customer and offer."""
+    merchant_id, campaign_id = campaign["merchant_id"], campaign["id"]
+    delivered = sorted(connection.scalars(select(models.delivery_events.c.customer_id).where(
+        models.delivery_events.c.merchant_id == merchant_id, models.delivery_events.c.campaign_id == campaign_id)))
+    rng = Random(stable_seed(merchant_id, campaign_id, "demo purchases"))
+    rate = min(1.0, candidate.assumptions.baseline_purchase_probability + candidate.assumptions.incremental_purchase_probability)
+    buyers = [customer for customer in delivered if rng.random() < rate][:candidate.redemption_cap]
+    ids = []
+    for customer in buyers:
+        txid = 1_500_000_000 + stable_seed(merchant_id, campaign_id, customer) % 600_000_000
+        while connection.scalar(select(models.transactions.c.id).where(
+            models.transactions.c.merchant_id == merchant_id, models.transactions.c.id == txid)) is not None:
+            txid = 1_500_000_000 + ((txid - 1_500_000_000 + 1) % 600_000_000)
+        occurred_at = candidate.starts_at + (candidate.ends_at - candidate.starts_at) * (0.05 + 0.9 * rng.random())
+        connection.execute(insert(models.transactions).values(merchant_id=merchant_id, id=txid,
+            customer_id=customer, occurred_at=occurred_at))
+        remaining = candidate.offer_price
+        for index, item in enumerate(candidate.items):
+            price = remaining if index == len(candidate.items) - 1 else candidate.offer_price * item.price_paise // candidate.list_price
+            remaining -= price
+            connection.execute(insert(models.transaction_items).values(merchant_id=merchant_id, transaction_id=txid,
+                line_number=index + 1, item_id=item.id, quantity=1, unit_price_paise=price, unit_cost_paise=item.cost_paise))
+        ids.append(txid)
+    connection.execute(insert(models.campaign_observations).values(merchant_id=merchant_id, campaign_id=campaign_id,
+        transaction_ids=ids, delivered_count=len(delivered), recorded_at=campaign["ends_at"]))
+    audit(connection, merchant_id, campaign_id, "synthetic_purchases", campaign["ends_at"], purchases=len(ids), delivered=len(delivered))
+    return ids
+
+
 def finish_campaign(
     connection: Connection, campaign: RowMapping, at: datetime, integrity: str | None, *, stopped: bool = False,
 ) -> None:
     merchant_id, campaign_id = campaign["merchant_id"], campaign["id"]
     snapshot = CampaignSnapshot.model_validate(campaign["snapshot"])
     candidate = snapshot.candidate
+    if connection.scalar(select(models.campaign_results.c.campaign_id).where(
+        models.campaign_results.c.merchant_id == merchant_id, models.campaign_results.c.campaign_id == campaign_id)):
+        return
+    synthetic_ids = []
+    if campaign["scenario"] == "synthetic" and not candidate.switchback_slots and not integrity and not stopped:
+        synthetic_ids = generate_synthetic_purchases(connection, campaign, candidate)
     if candidate.switchback_slots:
         result = measure_switchback(
             connection, merchant_id, campaign_id, candidate, switchback_activations(connection, campaign),
@@ -173,6 +253,9 @@ def finish_campaign(
             connection, merchant_id, campaign_id, candidate, assigned(connection, campaign), delivered,
             campaign["minimum_per_arm"], campaign["scenario"], integrity, cutoff=at if stopped else None,
         )
+        if campaign["scenario"] == "synthetic":
+            result.redemptions = len(synthetic_ids)
+            result.discount_spend_paise = len(synthetic_ids) * candidate.discount_paise
     results = models.campaign_results
     inserted = connection.execute(pg_insert(results).values(
         merchant_id=merchant_id, campaign_id=campaign_id, measured_at=at, result=result.model_dump(mode="json"),
@@ -184,7 +267,7 @@ def finish_campaign(
     connection.execute(update(campaigns).where(campaigns.c.merchant_id == merchant_id, campaigns.c.id == campaign_id)
                        .values(status=status, integrity_issue=integrity))
     audit(connection, merchant_id, campaign_id, status, at, outcome=result.outcome, reason=result.reason)
-    if result.outcome != "inconclusive":
+    if result.outcome != "inconclusive" and campaign["scenario"] not in ("observed", "synthetic"):
         record_outcome(connection, merchant_id, candidate, profitable=result.outcome == "profitable")
         learning = models.learning
         retirement = result.outcome == "loss"

@@ -42,7 +42,11 @@ class Scorecard(BaseModel):
 
 def campaign_metrics(connection: Connection, merchant_id: str, period: Period) -> dict[str, Metric]:
     results, deliveries = models.campaign_results, models.delivery_events
-    rows = connection.execute(select(results.c.campaign_id, results.c.result).where(
+    rows = connection.execute(select(results.c.campaign_id, results.c.result, models.campaigns.c.scenario,
+        models.campaign_observations.c.transaction_ids).join(models.campaigns,
+        (models.campaigns.c.merchant_id == results.c.merchant_id) & (models.campaigns.c.id == results.c.campaign_id))
+        .outerjoin(models.campaign_observations,
+        (models.campaign_observations.c.merchant_id == results.c.merchant_id) & (models.campaign_observations.c.campaign_id == results.c.campaign_id)).where(
         results.c.merchant_id == merchant_id, results.c.measured_at > period.starts_after,
         results.c.measured_at <= period.ends_at,
     )).all()
@@ -52,9 +56,10 @@ def campaign_metrics(connection: Connection, merchant_id: str, period: Period) -
         deliveries.c.merchant_id == merchant_id, deliveries.c.campaign_id.in_([row.campaign_id for row in rows]),
     ).group_by(deliveries.c.campaign_id)).all())
     completed_with_delivery = [row for row in rows if row.campaign_id in counts
+                               and (row.scenario != "observed" or row.transaction_ids is not None)
                                and row.result["outcome"] != "inconclusive"]
     delivered = sum(counts[row.campaign_id] for row in completed_with_delivery)
-    redemptions = sum(row.result["redemptions"] for row in completed_with_delivery)
+    redemptions = sum(len(row.transaction_ids) if row.scenario == "observed" else row.result["redemptions"] for row in completed_with_delivery)
     return {
         "campaign_profit": Metric(
             unit="paise", value=sum(conclusive) if conclusive else None,

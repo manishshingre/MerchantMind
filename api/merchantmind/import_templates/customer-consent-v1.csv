@@ -1,0 +1,2 @@
+customer_id,channel,consent,effective_at,evidence_reference
+sample-customer,sms,false,2026-11-01T10:30:00+05:30,signup-form-001

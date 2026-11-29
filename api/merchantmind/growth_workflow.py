@@ -56,7 +56,7 @@ class OfferDecision(BaseModel):
     action: Literal["approve", "edit", "reject"]
     discount_bps: BasisPoints | None = None
     redemption_cap: Annotated[int, Field(gt=0, le=1_000_000)] | None = None
-    scenario: Scenario = "profitable"
+    scenario: Scenario = "synthetic"
 
     @model_validator(mode="after")
     def check_edit(self):
@@ -71,6 +71,80 @@ class DecisionResult(BaseModel):
     version: int
     status: Literal["pending", "approved", "rejected"]
     campaign_id: str | None = None
+
+
+class ResponseObservations(BaseModel):
+    transaction_ids: list[int] = Field(max_length=10000)
+    confirmed_complete: Literal[True]
+
+
+@router.get("/{merchant_id}/campaigns/{campaign_id}/response-transactions")
+def campaign_response_transactions(merchant_id: str, campaign_id: str, db: Database):
+    with db.connect() as connection:
+        find_merchant(connection, merchant_id)
+        campaign = connection.execute(select(models.campaigns).where(
+            models.campaigns.c.merchant_id == merchant_id, models.campaigns.c.id == campaign_id)).mappings().one_or_none()
+        if campaign is None:
+            raise HTTPException(404, "Campaign not found.")
+        table, deliveries = models.transactions, models.delivery_events
+        rows = connection.execute(select(table.c.id, table.c.customer_id, table.c.occurred_at)
+            .join(deliveries, (deliveries.c.merchant_id == table.c.merchant_id) & (deliveries.c.customer_id == table.c.customer_id))
+            .where(table.c.merchant_id == merchant_id, deliveries.c.campaign_id == campaign_id,
+                   table.c.occurred_at >= campaign["starts_at"], table.c.occurred_at < campaign["ends_at"])
+            .order_by(table.c.occurred_at, table.c.id)).mappings().all()
+    return [dict(row) for row in rows]
+
+
+@router.put("/{merchant_id}/campaigns/{campaign_id}/responses")
+def record_campaign_responses(merchant_id: str, campaign_id: str, request: ResponseObservations, db: Database):
+    """Record confirmed redemptions, including an explicitly confirmed zero."""
+    ids = request.transaction_ids
+    if len(ids) != len(set(ids)):
+        raise HTTPException(422, "Transaction IDs must be unique.")
+    with db.begin() as connection:
+        find_merchant(connection, merchant_id, write=True)
+        campaign = connection.execute(select(models.campaigns).where(
+            models.campaigns.c.merchant_id == merchant_id, models.campaigns.c.id == campaign_id,
+        ).with_for_update()).mappings().one_or_none()
+        if campaign is None:
+            raise HTTPException(404, "Campaign not found.")
+        if campaign["status"] != "completed" or campaign["scenario"] != "observed":
+            raise HTTPException(409, "Complete an observed campaign before recording its responses.")
+        candidate = Candidate.model_validate(campaign["snapshot"]["candidate"])
+        if candidate.switchback_slots:
+            raise HTTPException(409, "Response recording currently requires customer assignments.")
+        delivered = set(connection.scalars(select(models.delivery_events.c.customer_id).where(
+            models.delivery_events.c.merchant_id == merchant_id, models.delivery_events.c.campaign_id == campaign_id)))
+        if not delivered:
+            raise HTTPException(409, "There are no recorded deliveries to learn from.")
+        transactions = list(connection.execute(select(models.transactions).where(
+            models.transactions.c.merchant_id == merchant_id, models.transactions.c.id.in_(ids),
+        )).mappings())
+        if len(transactions) != len(ids) or any(row["customer_id"] not in delivered or not
+                campaign["starts_at"] <= row["occurred_at"] < campaign["ends_at"] for row in transactions):
+            raise HTTPException(422, "Each transaction must belong to a delivered customer during the campaign window.")
+        if len({row["customer_id"] for row in transactions}) != len(transactions) or len(ids) > candidate.redemption_cap:
+            raise HTTPException(422, "Use at most one transaction per customer within the offer limit.")
+        if ids:
+            matched = set(connection.scalars(select(models.transaction_items.c.transaction_id).where(
+                models.transaction_items.c.merchant_id == merchant_id,
+                models.transaction_items.c.transaction_id.in_(ids),
+                models.transaction_items.c.item_id.in_([item.id for item in candidate.items]),
+            )))
+            if matched != set(ids):
+                raise HTTPException(422, "Each transaction must include an offered item.")
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        table = models.campaign_observations
+        stmt = pg_insert(table).values(merchant_id=merchant_id, campaign_id=campaign_id,
+            transaction_ids=sorted(ids), delivered_count=len(delivered), recorded_at=datetime.now(UTC))
+        connection.execute(stmt.on_conflict_do_update(index_elements=list(table.primary_key.columns),
+            set_={"transaction_ids": stmt.excluded.transaction_ids, "delivered_count": stmt.excluded.delivered_count,
+                  "recorded_at": stmt.excluded.recorded_at}))
+        from .campaign_workflow import refresh_observed_results
+        refresh_observed_results(connection, merchant_id, campaign_id)
+        audit(connection, merchant_id, campaign_id, "responses_recorded", datetime.now(UTC),
+              responses=len(ids), delivered=len(delivered))
+    return {"recorded_responses": len(ids), "delivered": len(delivered), "transaction_ids": sorted(ids)}
 
 
 def require_row(row, message):
@@ -122,13 +196,19 @@ def generate(merchant_id: str, db: Database, request: GenerateOffers | None = No
 
 def generate_with_forecast(merchant_id: str, db: Database, demand, request: GenerateOffers | None = None) -> Inbox:
     """Create drafts using a previously obtained demand forecast (or a labelled fallback)."""
+    from .offer_planning import plan_discounts
+    with db.connect() as connection:
+        planning_profile = load_profile(connection, find_merchant(connection, merchant_id))
+    discounts = plan_discounts(db, planning_profile, demand)
     with db.begin() as connection:
         profile = load_profile(connection, find_merchant(connection, merchant_id, write=True))
         clock = get_clock(connection, merchant_id)
         if demand and ((demand.as_of and datetime.fromisoformat(demand.as_of) != clock.as_of)
                        or (demand.profile_version is not None and demand.profile_version != profile.version)):
             demand = None
-        ranked, blocked = generate_candidates(connection, profile, clock.as_of, clock.available_through, demand)
+        if profile.version != planning_profile.version:
+            discounts = (800, 1200)
+        ranked, blocked = generate_candidates(connection, profile, clock.as_of, clock.available_through, demand, discounts)
         feasible = []
         for candidate, forecast in ranked:
             issues = reservation_issues(connection, profile, candidate)

@@ -376,7 +376,7 @@ OBSERVED_ITEMS = {"dairy_repeat", "kirana_loyalty", "objective_revenue", "object
 
 
 def generate_candidates(connection: Connection, profile: BusinessProfile, as_of: datetime, horizon: datetime,
-                        demand_forecast=None):
+                        demand_forecast=None, discounts=(800, 1200)):
     if profile.category_id is None:
         return [], ["Confirm your business category in Business profile to generate recommendations."]
     dining = profile.category_id in DINING_CATEGORIES
@@ -430,6 +430,12 @@ def generate_candidates(connection: Connection, profile: BusinessProfile, as_of:
     preferences = {row["strategy"]: row for row in connection.execute(select(learned).where(
         learned.c.merchant_id == profile.merchant_id, learned.c.category_id == profile.category_id,
     )).mappings()}
+    observations = connection.execute(select(models.campaigns.c.snapshot,
+        models.campaign_observations.c.delivered_count, models.campaign_observations.c.transaction_ids)
+        .join(models.campaign_observations, (models.campaign_observations.c.merchant_id == models.campaigns.c.merchant_id)
+              & (models.campaign_observations.c.campaign_id == models.campaigns.c.id))
+        .where(models.campaigns.c.merchant_id == profile.merchant_id,
+               models.campaigns.c.ends_at <= as_of, models.campaigns.c.scenario.in_(["observed", "synthetic"]))).all()
     context = ResearchContext(profile.taxonomy_version or "", profile.category_id, profile.category_id, profile.objective)
     cached = read_cached(connection, context)
     researched = cached.strategies if cached else curated_strategies(context)
@@ -620,12 +626,25 @@ def generate_candidates(connection: Connection, profile: BusinessProfile, as_of:
             if not switchback and treatment_size < 2:
                 blocked.append(f"{title}: too few consenting customers in the segment after exposure limits.")
                 continue
-            for discount in (800, 1200):
+            for discount in discounts:
+                comparable = [ob for ob in observations if
+                    ob.snapshot["candidate"]["strategy"] == kind and
+                    ob.snapshot["candidate"]["discount_bps"] == discount and
+                    {item["id"] for item in ob.snapshot["candidate"]["items"]} == {item.id for item in selected}]
+                if comparable:
+                    responses = sum(len(ob.transaction_ids) for ob in comparable)
+                    delivered = sum(ob.delivered_count for ob in comparable)
+                    # A small prior prevents a single campaign from implying certainty.
+                    learned_rate = (4 * assumptions.incremental_purchase_probability + responses) / (4 + delivered)
+                    adjusted = assumptions.model_copy(update={"incremental_purchase_probability": learned_rate})
+                    candidate_evidence = [*evidence, Evidence(detail=f"{responses} recorded offer transactions among {delivered} delivered offers in comparable campaigns; this is response, not proven causal lift.", source="synthetic_demo")]
+                else:
+                    adjusted, candidate_evidence = assumptions, evidence
                 candidate = Candidate(
                     strategy=kind, title=title, category_id=profile.category_id, objective=profile.objective,
                     items=selected, segment=segment, starts_at=slots[0].starts_at if slots else start,
                     ends_at=slots[-1].ends_at if slots else end, discount_bps=discount,
-                    redemption_cap=cap, assumptions=assumptions, evidence=evidence, switchback_slots=slots,
+                    redemption_cap=cap, assumptions=adjusted, evidence=candidate_evidence, switchback_slots=slots,
                 )
                 if (dining or dairy or kirana or apparel or fallback or switchback) and candidate.discount_paise > 0:
                     affordable = profile.guardrails.budget_paise // candidate.discount_paise

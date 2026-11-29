@@ -60,7 +60,7 @@ def generate(client, merchant):
 
 
 def decision(client, merchant, card, action="approve", **extra):
-    request = {"version": card["version"], "idempotency_key": str(uuid4()), "action": action, **extra}
+    request = {"version": card["version"], "idempotency_key": str(uuid4()), "action": action, "scenario": "profitable", **extra}
     return client.post(endpoint(merchant, f"recommendations/{card['id']}/decision"), json=request)
 
 
@@ -741,7 +741,7 @@ def test_mm19_switchback_pairs_slots_and_measures_without_customer_assignments(c
         assert second.starts_at - first.starts_at == second.ends_at - first.ends_at == timedelta(days=7)
 
     url = endpoint(merchant, f"recommendations/{offer['id']}/decision")
-    request = {"action": "approve", "version": offer["version"], "idempotency_key": "switchback-approval"}
+    request = {"action": "approve", "version": offer["version"], "idempotency_key": "switchback-approval", "scenario": "profitable"}
     approved = client.post(url, json=request)
     assert approved.status_code == 200, approved.text
     assert client.post(url, json=request).json() == approved.json()
@@ -964,6 +964,120 @@ def test_measured_results_learn_once_and_change_next_offer_ranking(client, seede
             connection.execute(delete(table).where(table.c.merchant_id == "bakery"))
         without_learning = generate(client, "bakery")["recommendations"]
         assert without_learning[0]["candidate"]["strategy"] != after[0]["candidate"]["strategy"]
+
+
+def test_confirmed_zero_responses_reduce_matching_offer_assumption(client, seeded_database, monkeypatch):
+    confirm(client, "bakery")
+    offer = generate(client, "bakery")["recommendations"][0]
+    response = decision(client, "bakery", offer, scenario="observed")
+    assert response.status_code == 200, response.text
+    campaign_id = response.json()["campaign_id"]
+    planned = campaign(client, "bakery", campaign_id)
+    url = endpoint("bakery", f"campaigns/{campaign_id}/responses")
+    assert client.put(url, json={"transaction_ids": [], "confirmed_complete": True}).status_code == 409
+    advance(client, "bakery", planned["ends_at"])
+    result = campaign(client, "bakery", campaign_id)
+    assert result["scenario"] == "observed"
+    assert result["result"]["redemptions"] == 0
+    assert client.put(url, json={"transaction_ids": [999999999], "confirmed_complete": True}).status_code == 422
+    recorded = client.put(url, json={"transaction_ids": [], "confirmed_complete": True})
+    assert recorded.status_code == 200, recorded.text
+    assert recorded.json()["recorded_responses"] == 0
+    assert campaign(client, "bakery", campaign_id)["observed_transaction_ids"] == []
+    from merchantmind import offers
+    original = offers.score
+    seen = []
+    def capture(candidate, size):
+        if any("recorded offer transactions" in item.detail for item in candidate.evidence):
+            seen.append(candidate)
+        return original(candidate, size)
+    monkeypatch.setattr(offers, "score", capture)
+    generate(client, "bakery")
+    assert seen
+    assert seen[0].assumptions.incremental_purchase_probability < offer["candidate"]["assumptions"]["incremental_purchase_probability"]
+    assert client.post("/api/v1/demo/merchants/bakery/reset", json={"confirm": True}).status_code == 200
+
+
+def test_response_transaction_must_be_delivered_in_window_and_offered_item(client, seeded_database):
+    confirm(client, "bakery")
+    offer = generate(client, "bakery")["recommendations"][0]
+    approved = decision(client, "bakery", offer, scenario="observed")
+    assert approved.status_code == 200, approved.text
+    campaign_id = approved.json()["campaign_id"]
+    planned = campaign(client, "bakery", campaign_id)
+    advance(client, "bakery", planned["ends_at"])
+    with seeded_database.begin() as connection:
+        customer = connection.scalar(select(models.delivery_events.c.customer_id).where(
+            models.delivery_events.c.merchant_id == "bakery", models.delivery_events.c.campaign_id == campaign_id).limit(1))
+        connection.execute(insert(models.transactions).values(merchant_id="bakery", id=987654321,
+            customer_id=customer, occurred_at=datetime.fromisoformat(planned["starts_at"]) + timedelta(minutes=1)))
+        item = offer["candidate"]["items"][0]
+        connection.execute(insert(models.transaction_items).values(merchant_id="bakery", transaction_id=987654321,
+            line_number=1, item_id=item["id"], quantity=1, unit_price_paise=item["price_paise"], unit_cost_paise=item["cost_paise"]))
+    url = endpoint("bakery", f"campaigns/{campaign_id}/responses")
+    assert client.put(url, json={"transaction_ids": [987654321, 987654321], "confirmed_complete": True}).status_code == 422
+    saved = client.put(url, json={"transaction_ids": [987654321], "confirmed_complete": True})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["recorded_responses"] == 1
+    assert campaign(client, "bakery", campaign_id)["observed_transaction_ids"] == [987654321]
+
+
+def test_csv_transaction_changes_refresh_completed_campaign(client, seeded_database, tmp_path):
+    from merchantmind.csv_sync import CsvSync
+    confirm(client, "bakery")
+    offer = generate(client, "bakery")["recommendations"][0]
+    campaign_id = decision(client, "bakery", offer, scenario="observed").json()["campaign_id"]
+    planned = campaign(client, "bakery", campaign_id)
+    advance(client, "bakery", planned["ends_at"])
+    before = campaign(client, "bakery", campaign_id)["result"]["difference_per_customer_paise"]
+    with seeded_database.connect() as conn:
+        customer = conn.scalar(select(models.delivery_events.c.customer_id).where(
+            models.delivery_events.c.merchant_id == "bakery", models.delivery_events.c.campaign_id == campaign_id).limit(1))
+    tx = tmp_path / "bakery_transactions.csv"
+    lines = tmp_path / "bakery_transaction_items.csv"
+    tx.write_text("merchant_id,id,customer_id,occurred_at\n")
+    lines.write_text("merchant_id,transaction_id,line_number,item_id,quantity,unit_price_paise,unit_cost_paise\n")
+    sync = CsvSync(tmp_path, seeded_database)
+    sync.scan()
+    when = datetime.fromisoformat(planned["starts_at"]) + timedelta(minutes=1)
+    tx.write_text(f"merchant_id,id,customer_id,occurred_at\nbakery,987654322,{customer},{when.isoformat()}\n")
+    item_id = offer["candidate"]["items"][0]["id"]
+    lines.write_text(f"merchant_id,transaction_id,line_number,item_id,quantity,unit_price_paise,unit_cost_paise\nbakery,987654322,1,{item_id},1,999999,0\n")
+    sync.scan()
+    sync.scan()
+    after = campaign(client, "bakery", campaign_id)["result"]["difference_per_customer_paise"]
+    assert after is not None and before is not None and after > before
+    sync.scan()
+    assert campaign(client, "bakery", campaign_id)["result"]["difference_per_customer_paise"] == after
+    assert campaign(client, "bakery", campaign_id)["observed_transaction_ids"] is None
+
+
+def test_synthetic_campaign_creates_linked_purchases_and_learning(client, seeded_database):
+    confirm(client, "bakery")
+    offer = generate(client, "bakery")["recommendations"][0]
+    response = decision(client, "bakery", offer, scenario="synthetic")
+    assert response.status_code == 200, response.text
+    campaign_id = response.json()["campaign_id"]
+    with seeded_database.begin() as conn:
+        row = conn.execute(select(models.campaigns).where(models.campaigns.c.merchant_id == "bakery", models.campaigns.c.id == campaign_id)).mappings().one()
+        snapshot = dict(row["snapshot"])
+        snapshot["candidate"]["assumptions"]["baseline_purchase_probability"] = 1
+        conn.execute(update(models.campaigns).where(models.campaigns.c.merchant_id == "bakery", models.campaigns.c.id == campaign_id).values(snapshot=snapshot))
+    planned = campaign(client, "bakery", campaign_id)
+    advance(client, "bakery", planned["ends_at"])
+    finished = campaign(client, "bakery", campaign_id)
+    ids = finished["observed_transaction_ids"]
+    assert ids and len(ids) <= offer["candidate"]["redemption_cap"]
+    assert finished["result"]["redemptions"] == len(ids)
+    with seeded_database.connect() as conn:
+        transactions = conn.execute(select(models.transactions).where(models.transactions.c.merchant_id == "bakery", models.transactions.c.id.in_(ids))).mappings().all()
+        delivered = set(conn.scalars(select(models.delivery_events.c.customer_id).where(models.delivery_events.c.merchant_id == "bakery", models.delivery_events.c.campaign_id == campaign_id)))
+        assert len(transactions) == len(ids)
+        assert all(row["customer_id"] in delivered and datetime.fromisoformat(planned["starts_at"]) <= row["occurred_at"] < datetime.fromisoformat(planned["ends_at"]) for row in transactions)
+        totals = dict(conn.execute(select(models.transaction_items.c.transaction_id, func.sum(models.transaction_items.c.unit_price_paise)).where(models.transaction_items.c.merchant_id == "bakery", models.transaction_items.c.transaction_id.in_(ids)).group_by(models.transaction_items.c.transaction_id)).all())
+        assert all(value == offer["candidate"]["items"][0]["price_paise"] + sum(item["price_paise"] for item in offer["candidate"]["items"][1:]) - (sum(item["price_paise"] for item in offer["candidate"]["items"]) * offer["candidate"]["discount_bps"] + 5000) // 10000 for value in totals.values())
+    advance(client, "bakery", planned["ends_at"])
+    assert campaign(client, "bakery", campaign_id)["observed_transaction_ids"] == ids
 
 
 def test_reset_and_expired_recommendation_are_merchant_scoped(client):

@@ -29,6 +29,7 @@ type Action =
       scenario?: string; discount?: number; redemptionCap?: number }
   | { kind: "stop"; id: string }
   | { kind: "advance"; target: string }
+  | { kind: "responses"; id: string; transactionIds: number[] }
   | { kind: "reset" };
 
 export async function runAction(merchantId: string, action: Action) {
@@ -42,12 +43,15 @@ export async function runAction(merchantId: string, action: Action) {
       case "decision":
         await api(`${merchant}/recommendations/${encodeURIComponent(action.id)}/decision`, "POST", {
           action: action.decision, version: action.version, idempotency_key: action.key,
-          scenario: action.scenario ?? "profitable",
+          scenario: action.scenario ?? "synthetic",
           discount_bps: action.discount, redemption_cap: action.redemptionCap,
         });
         break;
       case "stop":
         await api(`${merchant}/campaigns/${encodeURIComponent(action.id)}/stop`, "POST");
+        break;
+      case "responses":
+        await api(`${merchant}/campaigns/${encodeURIComponent(action.id)}/responses`, "PUT", { transaction_ids: action.transactionIds, confirmed_complete: true });
         break;
       case "advance":
         await api(`/demo/merchants/${id}/clock/advance`, "POST", { as_of: action.target });
@@ -59,5 +63,14 @@ export async function runAction(merchantId: string, action: Action) {
     return { ok: true as const };
   } catch (error) {
     return { ok: false as const, error: error instanceof Error ? error.message : "The request failed." };
+  }
+}
+
+export async function getResponseTransactions(merchantId: string, campaignId: string) {
+  try {
+    const data = await api<{ id: number; customer_id: string; occurred_at: string }[]>(`/merchants/${encodeURIComponent(merchantId)}/campaigns/${encodeURIComponent(campaignId)}/response-transactions`);
+    return { ok: true as const, data };
+  } catch (error) {
+    return { ok: false as const, error: error instanceof Error ? error.message : "Transactions unavailable." };
   }
 }

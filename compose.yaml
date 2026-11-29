@@ -29,8 +29,11 @@ services:
 
   api:
     <<: *api
+    volumes:
+      - ./data/synthetic:/data/synthetic:ro
     environment:
       <<: *api-environment
+      CSV_SYNC_DIR: /data/synthetic
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       OPENAI_RESEARCH_MODEL: ${OPENAI_RESEARCH_MODEL:-}

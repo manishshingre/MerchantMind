@@ -132,7 +132,7 @@ def reset_demo(merchant_id: str, request: ResetDemo, db: Database) -> DemoClock:
     with db.begin() as connection:
         find_merchant(connection, merchant_id, write=True)
         for table in (
-            models.delivery_events, models.assignments, models.campaign_results, models.campaigns,
+            models.delivery_events, models.assignments, models.campaign_results, models.campaign_observations, models.campaigns,
             models.decisions, models.recommendations, models.opportunities, models.learning, models.offer_posteriors,
             models.audit_events, models.guardrail_versions, models.profile_versions,
             models.transaction_items, models.transactions, models.stock_observations, models.recorded_waste,

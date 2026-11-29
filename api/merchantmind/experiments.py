@@ -13,7 +13,7 @@ from .offers import Candidate, stable_seed
 from .time_slots import treatment_caps
 
 
-Scenario = Literal["profitable", "loss", "inconclusive"]
+Scenario = Literal["observed", "synthetic", "profitable", "loss", "inconclusive"]
 
 
 class Measurement(BaseModel):
@@ -65,7 +65,7 @@ def measure(
     holdout = sorted(customer for customer, arm in arms.items() if arm == "holdout")
     rng = Random(stable_seed(merchant_id, campaign_id, "synthetic response"))
     redeemers = []
-    if scenario != "inconclusive" and not integrity_issue and end > candidate.starts_at + timedelta(minutes=2):
+    if scenario not in ("inconclusive", "observed", "synthetic") and not integrity_issue and end > candidate.starts_at + timedelta(minutes=2):
         pool = sorted(delivered & set(treatment))
         rng.shuffle(pool)
         redeemers = pool[:candidate.redemption_cap]
@@ -145,7 +145,7 @@ def measure_switchback(
             orders.c.merchant_id == merchant_id, orders.c.occurred_at >= slot.starts_at, orders.c.occurred_at < slot.ends_at,
         )).one()
         # The demo overlays synthetic responses only in activated treatment slots with itemized data.
-        redemptions = caps[slot.starts_at] if slot.arm == "treatment" and records and scenario != "inconclusive" else 0
+        redemptions = caps[slot.starts_at] if slot.arm == "treatment" and records and scenario not in ("inconclusive", "observed", "synthetic") else 0
         adjustment = candidate.offer_price - candidate.unit_cost if scenario == "profitable" else -max(candidate.unit_cost, 1000)
         if records:
             pairs[slot.pair][slot.arm] = (

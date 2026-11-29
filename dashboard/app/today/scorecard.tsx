@@ -33,9 +33,8 @@ export function GrowthScorecard({ scorecard }: { scorecard: Scorecard }) {
   return (
     <section className="mt-5 grid gap-4">
       <div className="text-sm text-slate-700">
-        <p>Current period · {range(scorecard.period)}</p>
-        <p>Previous period · {range(scorecard.previous_period)}</p>
-        <p className="mt-1">{scorecard.timezone} · Synthetic demo records</p>
+        <p>{range(scorecard.period)} · Synthetic demo data</p>
+        <details className="mt-1"><summary className="cursor-pointer">Comparison period</summary>{range(scorecard.previous_period)}</details>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {Object.entries(labels).map(([key, label]) => {
@@ -44,12 +43,12 @@ export function GrowthScorecard({ scorecard }: { scorecard: Scorecard }) {
             <h2 className="font-medium">{label}</h2>
             <p className="mt-1 text-xl font-semibold">{metric.value === null ? "Unavailable" : valueLabel(metric.value, metric.unit)}</p>
             {metric.reason && <p className="mt-1 text-sm text-slate-700">{metric.reason}</p>}
-            {metric.denominator !== null && <p className="mt-1 text-sm text-slate-700">
-              {metric.denominator.toLocaleString("en-IN")} {metric.denominator_label}
-            </p>}
             {metric.previous_value !== null && <p className="mt-1 text-sm text-slate-700">
               Previous period · {valueLabel(metric.previous_value, metric.unit)}
             </p>}
+            {metric.denominator !== null && <details className="mt-1 text-sm text-slate-700"><summary className="cursor-pointer">Details</summary>
+              {metric.denominator.toLocaleString("en-IN")} {metric.denominator_label}
+            </details>}
           </article>;
         })}
       </div>
