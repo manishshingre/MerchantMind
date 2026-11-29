@@ -1052,6 +1052,22 @@ def test_csv_transaction_changes_refresh_completed_campaign(client, seeded_datab
     assert campaign(client, "bakery", campaign_id)["observed_transaction_ids"] is None
 
 
+def test_campaign_missing_cost_is_inconclusive(client, seeded_database):
+    confirm(client, "bakery")
+    offer = generate(client, "bakery")["recommendations"][0]
+    campaign_id = decision(client, "bakery", offer, scenario="observed").json()["campaign_id"]
+    planned = campaign(client, "bakery", campaign_id)
+    with seeded_database.begin() as conn:
+        customer = conn.scalar(select(models.assignments.c.customer_id).where(models.assignments.c.merchant_id == "bakery", models.assignments.c.campaign_id == campaign_id, models.assignments.c.arm == "treatment").limit(1))
+        conn.execute(insert(models.transactions).values(merchant_id="bakery", id=987654323, customer_id=customer, occurred_at=datetime.fromisoformat(planned["starts_at"]) + timedelta(minutes=1)))
+        conn.execute(insert(models.transaction_items).values(merchant_id="bakery", transaction_id=987654323, line_number=1, item_id=offer["candidate"]["items"][0]["id"], quantity=1, unit_price_paise=5000, unit_cost_paise=None))
+    advance(client, "bakery", planned["ends_at"])
+    result = campaign(client, "bakery", campaign_id)["result"]
+    assert result["outcome"] == "inconclusive"
+    assert "costs are unknown" in result["reason"]
+    assert result["estimated_total_profit_paise"] is None
+
+
 def test_synthetic_campaign_creates_linked_purchases_and_learning(client, seeded_database):
     confirm(client, "bakery")
     offer = generate(client, "bakery")["recommendations"][0]

@@ -54,7 +54,7 @@ def test_invalid_transaction_line_rejects_whole_order_and_reports_totals(client)
     assert [(row["row"], row["status"]) for row in result["rows"]] == [(2, "rejected"), (3, "rejected"), (4, "new")]
     assert any(error["row"] == 3 and error["field"] == "item_id" for error in result["errors"])
     assert result["coverage"]["first_sale_at"] == "2026-11-01T05:00:00+00:00"
-    assert any("cost" in item for item in result["prerequisites"])
+    assert result["coverage"]["known_cost_rows"] == 0
 
 
 def test_duplicate_keys_conflicting_order_and_invalid_values(client):

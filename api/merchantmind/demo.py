@@ -46,7 +46,7 @@ class TransactionItem(BaseModel):
     item_id: str
     quantity: int
     unit_price_paise: int
-    unit_cost_paise: int
+    unit_cost_paise: int | None
 
 
 class Transaction(BaseModel):
@@ -133,10 +133,10 @@ def reset_demo(merchant_id: str, request: ResetDemo, db: Database) -> DemoClock:
         find_merchant(connection, merchant_id, write=True)
         for table in (
             models.delivery_events, models.assignments, models.campaign_results, models.campaign_observations, models.campaigns,
-            models.decisions, models.recommendations, models.opportunities, models.learning, models.offer_posteriors,
+            models.decisions, models.recommendations, models.opportunities, models.learning, models.offer_posteriors, models.import_commits,
             models.audit_events, models.guardrail_versions, models.profile_versions,
             models.transaction_items, models.transactions, models.stock_observations, models.recorded_waste,
-            models.customers, models.catalogue_items, models.operating_hours, models.demo_clocks,
+            models.consent_channels, models.customers, models.catalogue_items, models.operating_hours, models.demo_clocks,
         ):
             connection.execute(delete(table).where(table.c.merchant_id == merchant_id))
         if fixture in REALISTIC_FIXTURES:

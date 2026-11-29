@@ -68,7 +68,7 @@ class Order:
     customer_id: str | None
     item_ids: set[str] = field(default_factory=set)
     sales_paise: int = 0
-    cost_paise: int = 0
+    cost_paise: int | None = 0
 
 
 def read_orders(connection: Connection, merchant_id: str, start: datetime, end: datetime) -> list[Order]:
@@ -95,7 +95,10 @@ def read_orders(connection: Connection, merchant_id: str, start: datetime, end: 
         if item_id is not None:
             orders[order_id].item_ids.add(item_id)
             orders[order_id].sales_paise += quantity * unit_price
-            orders[order_id].cost_paise += quantity * unit_cost
+            if unit_cost is None:
+                orders[order_id].cost_paise = None
+            elif orders[order_id].cost_paise is not None:
+                orders[order_id].cost_paise += quantity * unit_cost
     return list(orders.values())
 
 

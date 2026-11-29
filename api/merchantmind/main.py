@@ -20,6 +20,7 @@ from .demand_forecast import router as demand_forecast_router
 from .partner_agent import router as agent_partner_router
 from .csv_sync import start_sync, router as csv_sync_router
 from .import_preview import router as import_preview_router
+from .import_commit import router as import_commit_router
 
 
 class Liveness(BaseModel):
@@ -43,6 +44,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="MerchantMind API", version="0.1.0", lifespan=lifespan)
 app.include_router(csv_sync_router)
 app.include_router(import_preview_router)
+app.include_router(import_commit_router)
 app.include_router(demo_router)
 app.include_router(profile_router)
 app.include_router(insights_router)

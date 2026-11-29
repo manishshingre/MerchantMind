@@ -57,9 +57,15 @@ def measure(
     ))
     revenue: dict[str, int] = defaultdict(int)
     profit: dict[str, int] = defaultdict(int)
+    missing_cost = False
     for customer, sales, contribution in rows:
         revenue[customer] += sales
-        profit[customer] += contribution
+        if contribution is None:
+            missing_cost = True
+        else:
+            profit[customer] += contribution
+    if missing_cost:
+        integrity_issue = "Some transaction costs are unknown; campaign profit cannot be measured."
 
     treatment = sorted(customer for customer, arm in arms.items() if arm == "treatment")
     holdout = sorted(customer for customer, arm in arms.items() if arm == "holdout")
@@ -110,6 +116,8 @@ def measure(
         "loss": "Pause this strategy and consider a different one.",
         "inconclusive": "Keep the current strategy preferences and consider a larger eligible sample.",
     }[outcome]
+    if missing_cost:
+        treatment_mean = holdout_mean = difference = low = high = total_profit = total_revenue = None
     return Measurement(
         outcome=outcome, reason=reason, treatment_count=len(treatment), holdout_count=len(holdout),
         treatment_profit_per_customer_paise=round(treatment_mean) if treatment_mean is not None else None,
@@ -135,15 +143,18 @@ def measure_switchback(
             continue
         if slot.arm == "treatment" and slot.starts_at not in activated:
             continue
-        revenue, profit, records = connection.execute(select(
+        revenue, profit, records, missing_costs = connection.execute(select(
             func.coalesce(func.sum(lines.c.quantity * lines.c.unit_price_paise), 0),
             func.coalesce(func.sum(lines.c.quantity * (lines.c.unit_price_paise - lines.c.unit_cost_paise)), 0),
             func.count(),
+            func.count().filter(lines.c.unit_cost_paise.is_(None)),
         ).select_from(orders).join(lines, and_(
             lines.c.merchant_id == orders.c.merchant_id, lines.c.transaction_id == orders.c.id,
         )).where(
             orders.c.merchant_id == merchant_id, orders.c.occurred_at >= slot.starts_at, orders.c.occurred_at < slot.ends_at,
         )).one()
+        if missing_costs:
+            integrity = "Some transaction costs are unknown; campaign profit cannot be measured."
         # The demo overlays synthetic responses only in activated treatment slots with itemized data.
         redemptions = caps[slot.starts_at] if slot.arm == "treatment" and records and scenario not in ("inconclusive", "observed", "synthetic") else 0
         adjustment = candidate.offer_price - candidate.unit_cost if scenario == "profitable" else -max(candidate.unit_cost, 1000)

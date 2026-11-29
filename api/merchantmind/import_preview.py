@@ -1,6 +1,8 @@
 """Bounded, read-only previews for versioned merchant CSV templates."""
 import csv
 import io
+import hashlib
+import json
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -181,12 +183,9 @@ def preview(kind, raw, connection, merchant_id):
                 entry["status"] = "duplicate"
             if data["customer_id"] and data["customer_id"] not in customers:
                 prerequisites.add("Import unknown customers before committing identified orders.")
-            if data["unit_cost_paise"] is None:
-                prerequisites.add("Unknown transaction costs need storage support before commit.")
         else:
             old = customers.get(data["customer_id"])
             entry["status"] = "new" if old is None else "conflict" if data["effective_at"] <= old.consent_recorded_at else "update"
-            prerequisites.add("Channel and evidence-reference storage is required before consent can be committed.")
     if kind == "transaction-lines":
         for order_id, entries in groups.items():
             incoming_keys = {entry["key"] for entry in entries}
@@ -244,4 +243,18 @@ async def preview_upload(merchant_id: str, kind: ImportType, request: Request, d
         body.extend(chunk)
     with db.connect() as connection:
         find_merchant(connection, merchant_id)
-        return preview(kind, bytes(body), connection, merchant_id)
+        result = preview(kind, bytes(body), connection, merchant_id)
+        result["preview_token"] = preview_token(kind, merchant_id, bytes(body), result, connection)
+        return result
+
+
+def preview_token(kind, merchant_id, raw, result, connection):
+    raw_digest = hashlib.sha256(raw).hexdigest()
+    state = json.dumps(result, sort_keys=True, separators=(",", ":"), default=str)
+    tables = (models.catalogue_items, models.customers, models.transactions, models.transaction_items, models.consent_channels)
+    snapshot = []
+    for table in tables:
+        values = [dict(row) for row in connection.execute(select(table).where(table.c.merchant_id == merchant_id)).mappings()]
+        snapshot.append(sorted(json.dumps(row, sort_keys=True, default=str) for row in values))
+    digest = hashlib.sha256((merchant_id + kind + raw_digest + state + json.dumps(snapshot)).encode()).hexdigest()
+    return raw_digest + ":" + digest

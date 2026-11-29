@@ -65,6 +65,18 @@ customers = Table(
     Column("consent_recorded_at", DateTime(timezone=True), nullable=False),
 )
 
+consent_channels = Table("consent_channels", metadata,
+    Column("merchant_id", String(64), primary_key=True), Column("customer_id", String(64), primary_key=True),
+    Column("channel", String(16), primary_key=True), Column("consent", Boolean, nullable=False),
+    Column("effective_at", DateTime(timezone=True), nullable=False), Column("evidence_reference", String(256), nullable=False),
+    ForeignKeyConstraint(["merchant_id", "customer_id"], ["customers.merchant_id", "customers.id"]))
+
+import_commits = Table("import_commits", metadata,
+    merchant_key(), Column("fingerprint", String(64), primary_key=True),
+    Column("kind", String(32), nullable=False), Column("version", String(8), nullable=False),
+    Column("actor", String(64), nullable=False), Column("source_keys", JSONB, nullable=False),
+    Column("counts", JSONB, nullable=False), Column("committed_at", DateTime(timezone=True), nullable=False))
+
 transactions = Table(
     "transactions",
     metadata,
@@ -85,7 +97,7 @@ transaction_items = Table(
     Column("item_id", String(64), nullable=False),
     Column("quantity", Integer, nullable=False),
     Column("unit_price_paise", Integer, nullable=False),
-    Column("unit_cost_paise", Integer, nullable=False),
+    Column("unit_cost_paise", Integer),
     ForeignKeyConstraint(
         ["merchant_id", "transaction_id"], ["transactions.merchant_id", "transactions.id"]
     ),

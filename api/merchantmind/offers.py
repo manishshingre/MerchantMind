@@ -292,6 +292,9 @@ def guardrail_issues(
     if candidate.strategy == "objective_margin":
         history = read_orders(connection, profile.merchant_id, as_of - LOOKBACK, as_of)
         sales = sum(order.sales_paise for order in history)
+        if any(order.cost_paise is None for order in history):
+            issues.append("Historical margin is unavailable because some order costs are unknown.")
+            return issues
         costs = sum(order.cost_paise for order in history)
         if sales <= 0 or candidate.unit_cost * sales >= costs * candidate.offer_price:
             issues.append("The discounted item margin must exceed the observed historical margin.")
