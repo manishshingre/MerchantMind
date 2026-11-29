@@ -1,3 +1,5 @@
+import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from math import floor
@@ -9,9 +11,10 @@ from sqlalchemy import delete, func, insert, select, update
 
 from merchantmind import config, models
 from merchantmind.database import get_engine
-from merchantmind.localized_copy import OFFERS, get_copy_writer, rupees
+from merchantmind.localized_copy import OFFERS, OpenAICopyWriter, get_copy_writer, render, rupees
 from merchantmind.main import app
 from merchantmind.offers import Candidate, eligible_customers
+from merchantmind.openai_client import DEFAULT_MODEL
 from merchantmind.seed import APPAREL_MARKDOWN_END, INITIAL_TIME, ZONE
 
 
@@ -629,6 +632,43 @@ def test_mm17_copy_preserves_facts_and_uses_localized_fallback(client, monkeypat
     assert rupees(planned["budget_paise"]) in client.post(path, json=alert).json()["text"]
     advance(client, "kirana", planned["ends_at"])
     assert client.post(path, json=alert).json()["text"] == "प्रयोग पूर्ण झाला. निकाल अनिर्णित आहे."
+
+
+@pytest.mark.parametrize("locale", ["en", "hi", "mr"])
+def test_openai_copy_selects_an_approved_template(locale, openai_client_for, openai_response):
+    templates = OFFERS[locale]
+    values = {"items": "Muffin", "price": "₹100.00", "discount": "₹10.00", "cap": 3}
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert json.loads(body["input"]) == {"locale": locale, "templates": list(templates)}
+        assert body["text"]["format"]["schema"]["required"] == ["template"]
+        return openai_response(data={"template": templates[1]})
+
+    with openai_client_for(respond) as client:
+        copy = render(locale, templates, values, OpenAICopyWriter(DEFAULT_MODEL, client))
+    assert (copy.source, copy.text) == ("generated", templates[1].format_map(values))
+
+
+@pytest.mark.skipif(os.getenv("MERCHANTMIND_LIVE_COPY") != "1", reason="Live OpenAI localized copy smoke test")
+def test_live_openai_copy(client):
+    assert os.getenv("OPENAI_API_KEY"), "Configure OPENAI_API_KEY in the API environment"
+    confirm(client, "kirana", "basket_value")
+    offer = generate(client, "kirana")["recommendations"][0]
+    candidate = Candidate.model_validate(offer["candidate"])
+    values = {
+        "items": " + ".join(item.name for item in candidate.items),
+        "price": rupees(candidate.offer_price), "discount": rupees(candidate.discount_paise),
+        "cap": candidate.redemption_cap,
+    }
+    for locale, templates in OFFERS.items():
+        response = client.post(endpoint("kirana", "localized-copy"), json={
+            "kind": "offer", "reference": offer["id"], "version": offer["version"], "locale": locale,
+        })
+        assert response.status_code == 200, response.text
+        copy = response.json()
+        assert (copy["locale"], copy["source"]) == (locale, "generated")
+        assert copy["text"] in {template.format_map(values) for template in templates}
 
 
 def test_mm18_scorecard_reconciles_records_and_marks_missing_metrics(client, seeded_database):

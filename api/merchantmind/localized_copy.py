@@ -1,17 +1,16 @@
 import json
-import os
 from collections.abc import Iterator
 from typing import Annotated, Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException
-from groq import Groq, GroqError
+from openai import OpenAI, OpenAIError
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import select
 
 from . import models
 from .campaign_workflow import campaign_detail
 from .demo import Database, require_demo_mode
-from .groq_client import DEFAULT_MODEL, complete_structured
+from .openai_client import complete_structured, configured_model, openai_client
 from .offers import Candidate
 from .profiles import find_merchant
 
@@ -72,13 +71,14 @@ class CopyWriter(Protocol):
     def draft(self, locale: Locale, templates: tuple[str, ...]) -> str: ...
 
 
-class GroqCopyWriter:
-    def __init__(self, client: Groq):
+class OpenAICopyWriter:
+    def __init__(self, model: str, client: OpenAI):
+        self.model = model
         self.client = client
 
     def draft(self, locale: Locale, templates: tuple[str, ...]) -> str:
         return complete_structured(
-            self.client, DEFAULT_MODEL, CopyDraft,
+            self.client, self.model, CopyDraft,
             instructions="Select and copy one of the supplied templates exactly, keeping all placeholders intact.",
             payload=json.dumps({"locale": locale, "templates": templates}, ensure_ascii=False),
             max_tokens=400, timeout=5.0,
@@ -86,12 +86,8 @@ class GroqCopyWriter:
 
 
 def get_copy_writer() -> Iterator[CopyWriter | None]:
-    key = os.getenv("GROQ_API_KEY", "").strip()
-    if not key:
-        yield None
-        return
-    with Groq(api_key=key, max_retries=0) as client:
-        yield GroqCopyWriter(client)
+    with openai_client() as client:
+        yield OpenAICopyWriter(configured_model(), client) if client is not None else None
 
 
 class LocalizedCopy(BaseModel):
@@ -106,7 +102,7 @@ def render(locale: Locale, templates: tuple[str, ...], values: dict[str, str | i
             proposed = writer.draft(locale, templates)
             if proposed in templates:
                 return LocalizedCopy(locale=locale, source="generated", text=proposed.format_map(values))
-        except (GroqError, ValueError):
+        except (OpenAIError, ValueError):
             pass
     return LocalizedCopy(locale=locale, source="template", text=templates[0].format_map(values))
 

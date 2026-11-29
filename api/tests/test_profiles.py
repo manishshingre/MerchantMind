@@ -198,12 +198,13 @@ def test_editing_profile_updates_current_data_and_keeps_history(seeded_database,
             ).order_by(limits.c.version))) == [50_000, 12_345]
 
 
-@pytest.mark.skipif(os.getenv("MERCHANTMIND_LIVE_CLASSIFICATION") != "1", reason="Live Groq smoke test")
-def test_live_groq_classification(seeded_database, monkeypatch):
-    assert os.getenv("GROQ_API_KEY"), "Configure GROQ_API_KEY in the API environment"
+@pytest.mark.skipif(os.getenv("MERCHANTMIND_LIVE_CLASSIFICATION") != "1", reason="Live OpenAI classification smoke test")
+def test_live_openai_classification(seeded_database, monkeypatch):
+    assert os.getenv("OPENAI_API_KEY"), "Configure OPENAI_API_KEY in the API environment"
     with make_client(seeded_database, monkeypatch) as client:
         for merchant, description, expected in [
             ("bakery", BAKERY, "bakery"), ("salon", BARBER, "barbershop"), ("bakery", CAFE, "cafe"),
+            ("bakery", "We run a small business and serve local customers.", None),
         ]:
             path = f"/api/v1/merchants/{merchant}/profile"
             draft = save_description(client, path, description)

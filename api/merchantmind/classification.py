@@ -1,12 +1,11 @@
 import json
-import os
 from collections.abc import Iterator
 from typing import Protocol
 
-from groq import Groq, GroqError
+from openai import OpenAI, OpenAIError
 from pydantic import BaseModel, ConfigDict
 
-from .groq_client import DEFAULT_MODEL, complete_structured
+from .openai_client import complete_structured, configured_model, openai_client
 
 
 class Category(BaseModel):
@@ -30,8 +29,8 @@ class CategoryOutput(BaseModel):
     category_id: str | None
 
 
-class GroqCategoryClassifier:
-    def __init__(self, model: str, client: Groq):
+class OpenAICategoryClassifier:
+    def __init__(self, model: str, client: OpenAI):
         self.model = model
         self.client = client
 
@@ -54,16 +53,11 @@ class GroqCategoryClassifier:
                 max_tokens=512,
                 timeout=10.0,
             )
-        except (GroqError, ValueError) as error:
+        except (OpenAIError, ValueError) as error:
             raise CategoryUnavailable from error
         return result.category_id
 
 
 def get_classifier() -> Iterator[CategoryClassifier | None]:
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if not api_key:
-        yield None
-        return
-    model = os.getenv("GROQ_CLASSIFICATION_MODEL") or DEFAULT_MODEL
-    with Groq(api_key=api_key, max_retries=0) as client:
-        yield GroqCategoryClassifier(model, client)
+    with openai_client() as client:
+        yield OpenAICategoryClassifier(configured_model(), client) if client is not None else None

@@ -9,8 +9,8 @@ MerchantMind is a local growth demo for Morning Crumb Bakery and Corner Chair Sa
 | **Next.js dashboard** | TypeScript, Tailwind CSS, and Recharts power Today, Business Profile, Growth Insights, Recommendations, Campaigns, and Guardrails. Server-side requests and actions call the FastAPI service. The browser receives dashboard data and controls. |
 | **FastAPI backend** | Versioned routes under `/api/v1` handle onboarding, insights, offer ranking, approvals, campaign execution, and demo controls. Python computes forecasts, eligibility, and experiment outcomes locally. |
 | **PostgreSQL** | SQLAlchemy handles data access and Alembic applies schema migrations. Merchant-scoped tables store transactions, profiles, stock, consent, approval versions, assignments, delivery events, experiment results, and learning state. Public research is shared by taxonomy version, category, and objective. |
-| **Groq adapters** | GPT-OSS 20B defaults to suggesting categories and running public research. A merchant confirms the suggested category or selects one manually. Research uses browser search followed by structured extraction, with source URLs tied to the retrieved evidence. Cached or curated research is available when live search fails. |
-| **Docker Compose** | Runs the dashboard, API, database, and a one-shot migration service. The API starts after migrations succeed. Compose reads local settings from the repository-root `.env` and passes the Groq key to the API container. |
+| **OpenAI adapters** | GPT-6 Luna is the default for category suggestions, public research, and localized template selection. A merchant confirms the suggested category or selects one manually. Research uses Responses web search followed by structured extraction from cited notes. Cached or curated research is available when live search fails. |
+| **Docker Compose** | Runs the dashboard, API, database, and a one-shot migration service. The API starts after migrations succeed. Compose reads local settings from the repository-root `.env` and passes the OpenAI key to the API container. |
 
 ## How the workflow fits together
 
@@ -26,7 +26,7 @@ flowchart LR
     Dashboard <-->|"Internal HTTP API"| API["FastAPI"]
     API <-->|"SQLAlchemy"| DB[("PostgreSQL")]
     Migration["Alembic migration service"] -->|"Applies schema"| DB
-    API <-->|"Classification and cited research"| Groq["Groq GPT-OSS 20B"]
+    API <-->|"Classification, cited research, and template selection"| OpenAI["OpenAI Responses API"]
     API --> Simulator["In-process delivery simulator"]
     Simulator -->|"Treatment delivery events"| DB
 ```
@@ -39,7 +39,7 @@ flowchart TD
     Profile["Confirmed profile and guardrails"] --> Insights["Eight-week insights"]
     Data --> Insights
     Clock["Merchant demo clock"] --> Insights
-    Profile -->|"Category and objective"| Research["Groq research, cache or curated playbook"]
+    Profile -->|"Category and objective"| Research["OpenAI research, cache or curated playbook"]
     Data --> Rank["Candidate eligibility and profit ranking"]
     Profile --> Rank
     Insights --> Rank
@@ -56,4 +56,4 @@ flowchart TD
     Learning -->|"Next recommendation run"| Rank
 ```
 
-The app uses synthetic fixtures with independent clocks for the bakery and salon. Groq receives profile descriptions and taxonomy for classification, and category, objective, and public evidence for research. Customer identifiers stay in the local backend. See the [demo and test commands](./MerchantMind/README.md) for setup.
+The app uses synthetic fixtures with independent clocks for the bakery and salon. OpenAI receives profile descriptions and taxonomy for classification, category and objective for research, and approved templates for localized copy. The backend extracts strategies from cited public notes and fills in copy placeholders locally. Customer identifiers stay in the local backend. See the [demo and test commands](./README.md) for setup.

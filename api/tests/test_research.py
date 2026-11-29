@@ -5,15 +5,14 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from groq import Groq
 from sqlalchemy import update
 
 from merchantmind import config, models
 from merchantmind.database import get_engine
-from merchantmind.groq_client import DEFAULT_MODEL
 from merchantmind.main import app
+from merchantmind.openai_client import DEFAULT_MODEL
 from merchantmind.research_provider import (
-    GroqResearchProvider,
+    OpenAIResearchProvider,
     ResearchContext,
     ResearchUnavailable,
     Strategy,
@@ -25,7 +24,7 @@ SOURCE = "https://example.test/pastry-guide"
 
 
 class FakeResearch:
-    name = "fake-search"
+    name = "openai"
 
     def __init__(self):
         self.calls = []
@@ -80,19 +79,20 @@ def test_research_shares_only_category_and_objective_cache_with_clear_fallback(s
         assert abs(datetime.now(UTC) - datetime.fromisoformat(live["retrieved_at"])) < timedelta(seconds=10)
         assert fake.calls == [ResearchContext(profile["taxonomy_version"], "bakery", "Bakery", "basket_value")]
 
+        with seeded_database.begin() as connection:
+            connection.execute(update(models.research_cache).values(provider="groq"))
         confirm_profile(client, "salon", "bakery")
         cached = client.post(f"{salon}/refresh", json={}).json()
         assert cached["provenance"] == "cached"
+        assert cached["provider"] == "groq"
         assert cached["retrieved_at"] == live["retrieved_at"]
         assert len(fake.calls) == 1
 
-        with seeded_database.begin() as connection:
-            connection.execute(update(models.research_cache).values(provider="openai"))
         fake.unavailable = True
         cached = client.post(f"{bakery}/refresh", json={"force": True}).json()
         assert cached["status"] == "provider_unavailable"
         assert cached["provenance"] == "cached"
-        assert cached["provider"] == "openai"
+        assert cached["provider"] == "groq"
         assert cached["strategies"] == live["strategies"]
 
         with seeded_database.begin() as connection:
@@ -106,69 +106,68 @@ def test_research_shares_only_category_and_objective_cache_with_clear_fallback(s
         assert fallback["provenance"] == "curated"
         assert fake.calls[-1].objective == "slow_hours"
 
+        fake.unavailable = False
+        assert client.post(f"{bakery}/refresh", json={"force": True}).json()["provenance"] == "live"
+        cached = client.get(bakery).json()
+        assert (cached["provenance"], cached["provider"]) == ("cached", "openai")
 
-def completion(message, finish_reason="stop"):
-    return httpx.Response(200, json={
-        "id": "chat_demo", "object": "chat.completion", "created": 0, "model": DEFAULT_MODEL,
-        "choices": [{"index": 0, "finish_reason": finish_reason, "message": {"role": "assistant", **message}}],
-    })
+
+SEARCH_CALL = {"id": "ws_demo", "type": "web_search_call", "status": "completed",
+               "action": {"type": "search", "query": "bakery pastry bundles"}}
+
+
+def cited_text(note, url=SOURCE, title="Pastry guide", *, offset=0):
+    return {"type": "url_citation", "url": url, "title": title,
+            "start_index": offset, "end_index": offset + len(note)}
 
 
 @pytest.mark.parametrize("short_rate_limit", [False, True])
-def test_groq_research_accepts_only_sources_verified_by_browser_search(short_rate_limit, monkeypatch):
+def test_openai_research_accepts_only_annotated_sources(short_rate_limit, monkeypatch, openai_client_for, openai_response):
     search_topic = {"business_category": "Bakery", "objective": "increase the average basket value"}
+    note = "Try a pastry bundle."
+    extra_line = "\nDo not use unannotated notes. https://example.test/invented\n"
+    invalid_note = "This note has an invalid link."
     requests = []
     delays = []
     monkeypatch.setattr("merchantmind.research_provider.sleep", delays.append)
 
     def respond(request):
-        assert request.url.host == "api.groq.com"
-        assert request.url.path == "/openai/v1/chat/completions"
+        assert request.url.host == "api.openai.com"
+        assert request.url.path == "/v1/responses"
         body = json.loads(request.content)
         requests.append(body)
-        assert body["model"] == DEFAULT_MODEL
+        assert body["model"] == "gpt-5.4-mini"
+        assert body["store"] is False
         if len(requests) == 1:
             assert body["tool_choice"] == "required"
-            assert body["tools"] == [{"type": "browser_search"}]
-            assert "citation_options" not in body
-            assert "response_format" not in body
-            assert json.loads(body["messages"][1]["content"]) == search_topic
-            return completion({
-                "content": "A bakery can pair items. https://example.test/invented",
-                "executed_tools": [{
-                    "type": "function", "name": "browser.search", "index": 0, "arguments": "{}",
-                    "search_results": {"results": [
-                        {"url": SOURCE, "title": "Pastry guide"},
-                        *[{"url": f"https://example.test/guide-{number}", "title": f"Guide {number}"}
-                          for number in range(3)],
-                        {"url": "javascript:alert(1)", "title": "Invalid link"},
-                    ]},
-                }, {
-                    "type": "function", "name": "browser.open", "index": 1, "arguments": "{}",
-                    "search_results": {"results": [
-                        {"url": SOURCE, "title": "Browser window title", "content": "Try a pastry bundle."},
-                    ]},
-                }],
-            }, finish_reason="length" if short_rate_limit else "stop")
+            assert body["tools"] == [{"type": "web_search", "search_context_size": "low"}]
+            assert json.loads(body["input"]) == search_topic
+            return openai_response(
+                tools=[SEARCH_CALL], status="incomplete" if short_rate_limit else "completed",
+                incomplete_reason="max_output_tokens" if short_rate_limit else None,
+                content=[{"type": "output_text", "text": note + extra_line + invalid_note, "annotations": [
+                    cited_text(note), cited_text(note, title="Duplicate"),
+                    cited_text(invalid_note, "javascript:alert(1)", offset=len(note + extra_line)),
+                ]}],
+            )
 
         assert "tools" not in body
-        assert body["response_format"]["json_schema"]["strict"] is True
-        payload = json.loads(body["messages"][1]["content"])
-        assert len(payload["sources"]) == 3
-        assert payload["sources"][0] == {"id": 1, "title": "Pastry guide", "excerpt": "Try a pastry bundle."}
+        assert body["text"]["format"]["strict"] is True
+        assert json.loads(body["input"]) == {
+            **search_topic, "sources": [{"id": 1, "title": "Pastry guide", "note": note}],
+        }
         if short_rate_limit and len(requests) == 2:
             return httpx.Response(429, headers={"Retry-After": "2"}, json={
-                "error": {"message": "Free plan limit reached"},
+                "error": {"message": "Rate limit reached"},
             })
-        return completion({"content": json.dumps({"strategies": [
+        return openai_response(data={"strategies": [
             dict(kind="bundle", title="Pair items", summary="Try a bundle.", source_id=1),
             dict(kind="add_on", title="Invented", summary="Test an add-on.", source_id=99),
-        ]})})
+        ]})
 
-    with Groq(api_key="testing", max_retries=0, base_url="https://api.groq.com",
-              http_client=httpx.Client(transport=httpx.MockTransport(respond))) as client:
+    with openai_client_for(respond) as client:
         context = ResearchContext("1", "bakery", "Bakery", "basket_value")
-        results = GroqResearchProvider(DEFAULT_MODEL, DEFAULT_MODEL, client).search(context)
+        results = OpenAIResearchProvider("gpt-5.4-mini", client).search(context)
     assert len(requests) == (3 if short_rate_limit else 2)
     assert delays == ([2.1] if short_rate_limit else [])
     assert len(results) == 1
@@ -176,33 +175,33 @@ def test_groq_research_accepts_only_sources_verified_by_browser_search(short_rat
     assert str(results[0].source_url) == SOURCE
 
 
-@pytest.mark.parametrize("has_metadata", [False, True])
-def test_groq_research_falls_back_on_missing_sources_or_rate_limited_extraction(has_metadata):
+@pytest.mark.parametrize("failure", ["no_citations", "no_search", "rate_limit", "timeout"])
+def test_openai_research_failures_use_fallback(failure, openai_client_for, openai_response):
     calls = []
 
     def respond(request):
         calls.append(request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("Timed out", request=request)
         if len(calls) > 1:
-            return httpx.Response(429, json={"error": {"message": "Free plan limit reached"}})
-        message = {"content": f"Try pairing pastries. {SOURCE}"}
-        if has_metadata:
-            message["executed_tools"] = [{
-                "type": "function", "name": "browser.open", "index": 0, "arguments": "{}",
-                "browser_results": [{"url": SOURCE, "title": "Pastry guide"}],
-            }]
-        return completion(message)
+            return httpx.Response(429, json={"error": {"message": "Rate limit reached"}})
+        note = f"Try pairing pastries. {SOURCE}"
+        return openai_response(
+            tools=[] if failure == "no_search" else [SEARCH_CALL],
+            content=[{"type": "output_text", "text": note,
+                      "annotations": [] if failure == "no_citations" else [cited_text(note)]}],
+        )
 
-    with Groq(api_key="testing", max_retries=0, base_url="https://api.groq.com",
-              http_client=httpx.Client(transport=httpx.MockTransport(respond))) as client, pytest.raises(ResearchUnavailable):
+    with openai_client_for(respond) as client, pytest.raises(ResearchUnavailable):
         context = ResearchContext("1", "bakery", "Bakery", "basket_value")
-        GroqResearchProvider(DEFAULT_MODEL, DEFAULT_MODEL, client).search(context)
-    assert len(calls) == (2 if has_metadata else 1)
+        OpenAIResearchProvider(DEFAULT_MODEL, client).search(context)
+    assert len(calls) == (2 if failure == "rate_limit" else 1)
 
 
-@pytest.mark.skipif(os.getenv("MERCHANTMIND_LIVE_RESEARCH") != "1", reason="Live Groq web research smoke test")
+@pytest.mark.skipif(os.getenv("MERCHANTMIND_LIVE_RESEARCH") != "1", reason="Live OpenAI web research smoke test")
 @pytest.mark.parametrize(("merchant", "category"), [("bakery", "bakery"), ("salon", "barbershop")])
-def test_live_groq_research(seeded_database, monkeypatch, merchant, category):
-    assert os.getenv("GROQ_API_KEY"), "Configure GROQ_API_KEY in the API environment"
+def test_live_openai_research(seeded_database, monkeypatch, merchant, category):
+    assert os.getenv("OPENAI_API_KEY"), "Configure OPENAI_API_KEY in the API environment"
     monkeypatch.setattr(config, "DEMO_MODE", True)
     monkeypatch.setitem(app.dependency_overrides, get_engine, lambda: seeded_database)
     with TestClient(app) as client:
@@ -211,7 +210,10 @@ def test_live_groq_research(seeded_database, monkeypatch, merchant, category):
         result = client.post(f"{path}/refresh", json={"force": True}).json()
         assert result["status"] == "ready", result
         assert result["provenance"] == "live"
-        assert result["provider"] == "groq"
+        assert result["provider"] == "openai"
         assert datetime.fromisoformat(result["retrieved_at"]).utcoffset() == timedelta(0)
         assert result["strategies"] and all(entry["source_url"] for entry in result["strategies"])
-        assert client.get(path).json()["provenance"] == "cached"
+        cached = client.post(f"{path}/refresh", json={}).json()
+        assert cached["provenance"] == "cached"
+        assert cached["retrieved_at"] == result["retrieved_at"]
+        assert cached["strategies"] == result["strategies"]
