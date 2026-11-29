@@ -65,9 +65,10 @@ class Insights(BaseModel):
 @dataclass
 class Order:
     occurred_at: datetime
-    customer_id: str
+    customer_id: str | None
     item_ids: set[str] = field(default_factory=set)
     sales_paise: int = 0
+    cost_paise: int = 0
 
 
 def read_orders(connection: Connection, merchant_id: str, start: datetime, end: datetime) -> list[Order]:
@@ -75,7 +76,7 @@ def read_orders(connection: Connection, merchant_id: str, start: datetime, end: 
     rows = connection.execute(
         select(
             transactions.c.id, transactions.c.occurred_at, transactions.c.customer_id,
-            lines.c.item_id, lines.c.quantity, lines.c.unit_price_paise,
+            lines.c.item_id, lines.c.quantity, lines.c.unit_price_paise, lines.c.unit_cost_paise,
         )
         .outerjoin(lines, and_(
             lines.c.merchant_id == transactions.c.merchant_id,
@@ -88,12 +89,13 @@ def read_orders(connection: Connection, merchant_id: str, start: datetime, end: 
         )
     )
     orders: dict[int, Order] = {}
-    for order_id, occurred_at, customer_id, item_id, quantity, unit_price in rows:
+    for order_id, occurred_at, customer_id, item_id, quantity, unit_price, unit_cost in rows:
         if order_id not in orders:
             orders[order_id] = Order(occurred_at, customer_id)
         if item_id is not None:
             orders[order_id].item_ids.add(item_id)
             orders[order_id].sales_paise += quantity * unit_price
+            orders[order_id].cost_paise += quantity * unit_cost
     return list(orders.values())
 
 
@@ -139,7 +141,9 @@ def hourly_summary(
     ]
 
 
-def item_affinities(orders: list[Order], item_names: dict[str, str]) -> list[ItemAffinity]:
+def item_affinities(
+    orders: list[Order], item_names: dict[str, str], *, catalogue_only: bool = False,
+) -> list[ItemAffinity]:
     singles: Counter[str] = Counter()
     pairs: Counter[tuple[str, str]] = Counter()
     for order in orders:
@@ -148,6 +152,8 @@ def item_affinities(orders: list[Order], item_names: dict[str, str]) -> list[Ite
 
     affinities = []
     for (first, second), together in pairs.items():
+        if catalogue_only and (first not in item_names or second not in item_names):
+            continue
         lift = together * len(orders) / (singles[first] * singles[second])
         if together >= 5 and lift > 1:
             affinities.append(ItemAffinity(
@@ -163,7 +169,8 @@ def item_affinities(orders: list[Order], item_names: dict[str, str]) -> list[Ite
 def customer_segments(orders: list[Order], end: datetime, opted_in: set[str]) -> list[CustomerSegment]:
     visits: dict[str, list[datetime]] = defaultdict(list)
     for order in orders:
-        visits[order.customer_id].append(order.occurred_at)
+        if order.customer_id is not None:
+            visits[order.customer_id].append(order.occurred_at)
 
     segments = [
         CustomerSegment(segment="recent_repeat", customer_count=0, opted_in_count=0),

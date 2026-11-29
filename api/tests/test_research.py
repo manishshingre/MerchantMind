@@ -47,10 +47,12 @@ def confirm_profile(client, merchant, category, objective="basket_value"):
     draft.update(description=f"Demo description for {merchant}", objective=objective)
     saved = client.put(profile_path, json=draft)
     assert saved.status_code == 200, saved.text
+    taxonomy = client.get("/api/v1/taxonomy").json()
     confirmed = client.post(f"{profile_path}/category-confirmation", json={
-        "version": saved.json()["version"], "taxonomy_version": "1", "category_id": category,
+        "version": saved.json()["version"], "taxonomy_version": taxonomy["version"], "category_id": category,
     })
     assert confirmed.status_code == 200, confirmed.text
+    return confirmed.json()
 
 
 def test_research_shares_only_category_and_objective_cache_with_clear_fallback(seeded_database, monkeypatch):
@@ -62,7 +64,7 @@ def test_research_shares_only_category_and_objective_cache_with_clear_fallback(s
     salon = "/api/v1/merchants/salon/research"
     with TestClient(app) as client:
         assert client.get(bakery).json()["status"] == "category_required"
-        confirm_profile(client, "bakery", "bakery")
+        profile = confirm_profile(client, "bakery", "bakery")
         initial = client.get(bakery).json()
         assert initial["status"] == "not_searched"
         assert initial["provenance"] == "curated"
@@ -76,7 +78,7 @@ def test_research_shares_only_category_and_objective_cache_with_clear_fallback(s
         assert live["provider"] == fake.name
         assert live["strategies"][0]["source_url"] == SOURCE
         assert abs(datetime.now(UTC) - datetime.fromisoformat(live["retrieved_at"])) < timedelta(seconds=10)
-        assert fake.calls == [ResearchContext("1", "bakery", "Bakery", "basket_value")]
+        assert fake.calls == [ResearchContext(profile["taxonomy_version"], "bakery", "Bakery", "basket_value")]
 
         confirm_profile(client, "salon", "bakery")
         cached = client.post(f"{salon}/refresh", json={}).json()

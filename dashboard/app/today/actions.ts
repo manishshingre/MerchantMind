@@ -3,7 +3,7 @@
 import { api } from "../api-client";
 
 type Action =
-  | { kind: "generate" }
+  | { kind: "generate"; explore?: boolean }
   | { kind: "decision"; id: string; version: number; decision: "approve" | "edit" | "reject"; key: string;
       scenario?: string; discount?: number; redemptionCap?: number }
   | { kind: "stop"; id: string }
@@ -16,7 +16,7 @@ export async function runAction(merchantId: string, action: Action) {
   try {
     switch (action.kind) {
       case "generate":
-        await api(`${merchant}/recommendations/generate`, "POST");
+        await api(`${merchant}/recommendations/generate`, "POST", { explore: action.explore ?? false });
         break;
       case "decision":
         await api(`${merchant}/recommendations/${encodeURIComponent(action.id)}/decision`, "POST", {

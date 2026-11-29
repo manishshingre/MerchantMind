@@ -192,7 +192,7 @@ def confirm_category(merchant_id: str, request: CategoryConfirmation, db: Databa
             raise HTTPException(status_code=409, detail="The category list changed. Reload it before continuing.")
         if request.category_id not in {category.id for category in taxonomy.categories if category.selectable}:
             raise HTTPException(status_code=422, detail="Select a valid business category.")
-        if (current.taxonomy_version, current.category_id) == (taxonomy.version, request.category_id):
+        if current.category_id == request.category_id:
             return current
         profile = current.model_copy(update={
             "version": current.version + 1,

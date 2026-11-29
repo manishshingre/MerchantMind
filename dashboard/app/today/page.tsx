@@ -2,24 +2,29 @@ import Link from "next/link";
 import { api } from "../api-client";
 import type { Profile } from "../business-profile/types";
 import { Workspace } from "./workspace";
+import { Partner } from "./partner";
+import { GrowthScorecard, type Scorecard } from "./scorecard";
 import type { Campaign, Inbox, Merchant, Tab } from "./types";
 
 export const dynamic = "force-dynamic";
 const tabNames: Record<Tab, string> = {
   today: "Today", recommendations: "Recommendations", campaigns: "Campaigns", guardrails: "Guardrails",
+  partner: "Ask Partner",
+  scorecard: "Growth Scorecard",
 };
 
-async function load(merchantId?: string) {
+async function load(merchantId: string | undefined, tab: Tab) {
   const merchants = await api<Merchant[]>("/demo/merchants");
   const merchant = merchants.find((entry) => entry.id === merchantId) ?? merchants[0];
   if (!merchant) return { merchants };
   const path = `/merchants/${encodeURIComponent(merchant.id)}`;
-  const [profile, inbox, campaigns] = await Promise.all([
+  const [profile, inbox, campaigns, scorecard] = await Promise.all([
     api<Profile>(`${path}/profile`),
     api<Inbox>(`${path}/recommendations`),
     api<Campaign[]>(`${path}/campaigns`),
+    tab === "scorecard" ? api<Scorecard>(`${path}/scorecard`) : null,
   ]);
-  return { merchants, merchant, profile, inbox, campaigns };
+  return { merchants, merchant, profile, inbox, campaigns, scorecard };
 }
 
 export default async function TodayPage({ searchParams }: {
@@ -27,7 +32,7 @@ export default async function TodayPage({ searchParams }: {
 }) {
   const { merchant, tab: rawTab } = await searchParams;
   const tab = rawTab && Object.hasOwn(tabNames, rawTab) ? rawTab as Tab : "today";
-  const data = await load(merchant).catch((error: Error) => ({ error: error.message }));
+  const data = await load(merchant, tab).catch((error: Error) => ({ error: error.message }));
   const selected = "merchant" in data ? data.merchant?.id : undefined;
   const merchantQuery = selected ? `?merchant=${encodeURIComponent(selected)}` : "";
 
@@ -68,8 +73,10 @@ export default async function TodayPage({ searchParams }: {
                     </Link>
                   ))}
                 </nav>
-                <Workspace key={data.merchant.id} tab={tab} merchant={data.merchant}
-                  profile={data.profile} inbox={data.inbox} campaigns={data.campaigns} />
+                {tab === "partner" ? <Partner key={data.merchant.id} merchantId={data.merchant.id} /> :
+                  tab === "scorecard" && data.scorecard ? <GrowthScorecard scorecard={data.scorecard} /> :
+                  <Workspace key={data.merchant.id} tab={tab} merchant={data.merchant}
+                    profile={data.profile} inbox={data.inbox} campaigns={data.campaigns} />}
               </>
             ) : (
               <p className="mt-5">Seed the local demo to start a merchant journey.</p>

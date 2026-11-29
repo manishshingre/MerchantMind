@@ -25,7 +25,7 @@ Use `docker compose down` to stop the stack and keep the database volume.
 docker compose exec api python -m merchantmind.seed
 ```
 
-The seed creates independent `bakery` and `salon` fixtures with eight weeks of synthetic activity and two additional weeks to reveal by advancing each clock. Running the seed again preserves all existing rows and clock positions. Local Compose enables demo mode by default. Set `DEMO_MODE=false` in `.env` to disable demo routes and the seed command.
+The seed creates independent bakery, salon, café, restaurant, dairy, kirana, and apparel fixtures with eight weeks of synthetic activity and two additional weeks to reveal by advancing each clock. The `dairy-sparse` fixture starts with seven days of history and lacks stock observations. Running the seed again preserves all existing rows and clock positions. Local Compose enables demo mode by default. Set `DEMO_MODE=false` in `.env` to disable demo routes and the seed command.
 
 List the merchants and current clock positions at [localhost:8000/api/v1/demo/merchants](http://localhost:8000/api/v1/demo/merchants). The initial clock is November 22, 2026 at 18:00 in Asia/Kolkata. To reveal the next day of bakery activity on a fresh seed, use the clock action below. An advance takes an absolute timestamp with a time zone offset. Repeating the current target is safe, and rewinding returns HTTP 409.
 
@@ -39,7 +39,7 @@ The merchant's `/transactions` and `/stock-observations` routes return events vi
 
 ## Edit a business profile
 
-Open [Business profile](http://localhost:3000/business-profile) after seeding the demo. Choose the bakery or salon and review its prefilled hours and catalogue. Enter a description, choose a growth objective, and review the offer limits. Catalogue margin updates from the entered price and cost. Save the draft, then select and confirm a business category. Changing the saved description clears the previous confirmation.
+Open [Business profile](http://localhost:3000/business-profile) after seeding the demo. Choose a merchant and review its prefilled hours and catalogue. Enter a description, choose a growth objective, and review the offer limits. Catalogue margin updates from the entered price and cost. Leave a cost blank when it is unknown. Recommendations that need that cost will be held until it is entered. Save the draft, then select and confirm a business category. Changing the saved description clears the previous confirmation.
 
 ### Enable Groq for the live demo
 
@@ -53,7 +53,7 @@ GROQ_RESEARCH_MODEL=openai/gpt-oss-20b
 
 Run `docker compose up --build -d --wait` to build the Groq integration. After changing the key, run `docker compose up -d --wait api` to reload the API configuration. The classifier sends only the description and taxonomy to Groq. If a suggestion fails or is ambiguous, the saved draft stays available for manual category selection.
 
-With a key configured, run the isolated live classification smoke test for both merchant descriptions.
+With a key configured, run the live classification smoke test for the bakery, barbershop, and café descriptions.
 
 ```sh
 docker compose exec -e MERCHANTMIND_TEST_POSTGRES=1 -e MERCHANTMIND_LIVE_CLASSIFICATION=1 api python -m pytest -q -k live_groq_classification
@@ -61,7 +61,21 @@ docker compose exec -e MERCHANTMIND_TEST_POSTGRES=1 -e MERCHANTMIND_LIVE_CLASSIF
 
 ## View growth insights and research
 
-Open [Growth insights](http://localhost:3000/growth-insights) and switch between the two merchants. At the initial clock, the bakery shows a quiet 15:00–16:00 hour and a croissant-and-coffee pairing. The salon shows a quiet 14:00–15:00 hour and a haircut-and-beard-trim pairing.
+Open [Growth insights](http://localhost:3000/growth-insights) and switch between merchants. At the initial clock, the café shows a quiet 15:00–16:00 hour and a grilled sandwich and espresso pairing. The restaurant shows a quiet 16:00–17:00 hour and a paneer wrap and lime soda pairing. Choose the basket value or slow hours objective to generate the corresponding menu or quiet-hour offers.
+
+For Daily Milk Dairy, confirm the Dairy category and choose **Encourage repeat visits** or **Reduce waste**. At the initial clock, Daily Milk Dairy has 12 confirmed curd cups with a sell-by time of 18:50 IST. New Day Dairy demonstrates the clearance message when stock evidence is missing.
+
+For Corner Kirana, confirm the Kirana category and choose the basket value objective to generate the rice-and-dal bundle. Choose **Encourage repeat visits** to generate loyalty offers for opted-in shoppers with at least two purchases in the last eight weeks and a purchase within the last 28 days.
+
+For Market Lane Apparel, confirm the Apparel category and choose **Reduce waste** for seasonal clearance. The initial demo stock count has 12 winter jackets and a markdown deadline three days after the demo starts. The offer must fit within that deadline and the 24-hour validity of a confirmed count. Choose the basket value objective to generate the cotton-shirt and woven-belt bundle.
+
+### Stage 2 workflow
+
+- Business Profile supports nine growth objectives. Recommendations explain which purchase, inventory, consent, or cost evidence is missing when an objective cannot produce a feasible offer.
+- **Generate recommendations** ranks by expected contribution profit. **Explore eligible offers** samples feasible offers using category priors and measured outcomes for the current objective. Use New Day Dairy with **Encourage repeat visits** to see the sparse-history forecast and approval flow.
+- **Ask Partner** explains customer segments and campaign results using merchant-scoped records. **Offer copy** and **Campaign alert** previews support English, Hindi, and Marathi and use checked templates during provider outages or invalid output.
+- **Growth Scorecard** compares adjacent 28-day periods. It shows metric denominators and explains unavailable results. Recorded waste comes from explicit waste observations.
+- **Walk-In Bakery** records anonymous sales. With the basket value objective, it uses four randomized same-weekday, same-hour slot pairs. A public offer is simulated in the treatment slots and measured against control slots. An incomplete experiment is reported as inconclusive.
 
 Insights cover the eight weeks ending at the merchant's demo clock. Average basket is itemized sales divided by orders, rounded to the nearest paise. Hourly rates use the current operating schedule and include open hours with zero orders. The slow-hour threshold is below 70% of the median hourly rate, with at least four open hours of observation for each compared slot. A pairing needs at least five shared orders and a lift above 1. The customer segments split identified buyers by visits in the eight-week period and whether their last visit was within the past 28 days.
 
@@ -101,7 +115,7 @@ npm --prefix dashboard run typecheck
 npm --prefix dashboard run build
 ```
 
-Run the bakery and salon browser journeys at phone and desktop widths in a temporary Compose project:
+Run the bakery, salon, café, dairy, kirana, and apparel browser journeys at phone and desktop widths in a temporary Compose project.
 
 ```sh
 npm --prefix dashboard ci

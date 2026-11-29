@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { objectiveLabels } from "../objectives";
 import { confirmCategory, saveProfile, suggestCategory } from "./actions";
 import type { CatalogueItem, OperatingHours, Profile, ProfileEdit, Taxonomy } from "./types";
 
@@ -55,7 +56,7 @@ function ItemRow({ item, remove }: {
   item: CatalogueItem; remove?: () => void;
 }) {
   const [price, setPrice] = useState(item.price_paise / 100);
-  const [cost, setCost] = useState(item.cost_paise / 100);
+  const [cost, setCost] = useState(item.cost_paise === null ? NaN : item.cost_paise / 100);
   return (
     <div className="grid grid-cols-2 items-end gap-2 border-t border-emerald-950/10 py-3 sm:grid-cols-[2fr_1.2fr_1fr_1fr_auto]">
       <label className="col-span-2 text-sm sm:col-span-1">
@@ -75,9 +76,9 @@ function ItemRow({ item, remove }: {
           defaultValue={price} onChange={(event) => setPrice(event.target.valueAsNumber)} required />
       </label>
       <label className="text-sm">
-        Cost (₹)
+        Cost (₹, if known)
         <input className={input} name={`${item.id}-cost`} type="number" min={0} max={20000000} step=".01"
-          defaultValue={cost} onChange={(event) => setCost(event.target.valueAsNumber)} required />
+          defaultValue={Number.isFinite(cost) ? cost : ""} onChange={(event) => setCost(event.target.valueAsNumber)} />
       </label>
       <div className="min-w-21 self-end pb-2 text-sm text-slate-700">
         <span className="block">Margin</span>
@@ -108,7 +109,7 @@ function readDraft(form: FormData, version: number, items: CatalogueItem[]): Pro
       name: get(`${id}-name`),
       kind: get(`${id}-kind`) === "service" ? "service" : "product",
       price_paise: number(`${id}-price`, 100),
-      cost_paise: number(`${id}-cost`, 100),
+      cost_paise: get(`${id}-cost`) === "" ? null : number(`${id}-cost`, 100),
     })),
     guardrails: {
       max_discount_bps: number("discount", 100),
@@ -148,12 +149,12 @@ export function ProfileForm({ initial, taxonomy }: { initial: Profile; taxonomy:
       if (action === "suggest") {
         const result = await suggestCategory(saved.merchant_id, saved.version);
         if (!result.ok) throw new Error(result.error);
-        setCategory(result.value.category_id ?? "");
+        if (result.value.category_id) setCategory(result.value.category_id);
         setMessage({
           error: false,
           text: result.value.category_id
             ? "Review the suggested category and confirm it."
-            : "The description did not point to a single category. Choose one manually.",
+            : "The description did not point to a single category. Choose or confirm a category manually.",
         });
       } else if (action === "confirm") {
         const result = await confirmCategory(saved.merchant_id, saved.version, taxonomy.version, category);
@@ -188,10 +189,7 @@ export function ProfileForm({ initial, taxonomy }: { initial: Profile; taxonomy:
           <div className="mt-3 text-sm font-medium sm:max-w-sm">
             <label htmlFor="growth-objective">Growth objective</label>
             <select className={input} id="growth-objective" name="objective" defaultValue={initial.objective}>
-              <option value="slow_hours">Bring in customers during slow hours</option>
-              <option value="basket_value">Increase average basket value</option>
-              <option value="repeat_visits">Encourage repeat visits</option>
-              <option value="reduce_waste">Reduce waste</option>
+              {Object.entries(objectiveLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </div>
         </section>
@@ -216,7 +214,7 @@ export function ProfileForm({ initial, taxonomy }: { initial: Profile; taxonomy:
           <button className={secondary} type="button"
             disabled={items.length >= 250}
             onClick={() => {
-              setItems([...items, { id: crypto.randomUUID(), name: "", kind: "product", price_paise: 0, cost_paise: 0 }]);
+              setItems([...items, { id: crypto.randomUUID(), name: "", kind: "product", price_paise: 0, cost_paise: null }]);
               setDirty(true);
             }}>
             Add product or service
@@ -241,6 +239,7 @@ export function ProfileForm({ initial, taxonomy }: { initial: Profile; taxonomy:
           <div className="mt-3 text-sm font-medium sm:max-w-sm">
             <label htmlFor="business-category">Category</label>
             <select className={input} id="business-category" name="category" value={category}
+              aria-describedby="business-category-help"
               onChange={(event) => setCategory(event.target.value)}>
               <option value="">Select a category</option>
               {taxonomy.categories.filter((item) => item.selectable).map((item) => (
@@ -249,6 +248,9 @@ export function ProfileForm({ initial, taxonomy }: { initial: Profile; taxonomy:
                 </option>
               ))}
             </select>
+            <p id="business-category-help" className="mt-1 text-sm text-slate-600">
+              You can choose a category yourself. If none fits, select Other business.
+            </p>
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <button className={secondary} type="submit" value="suggest">Suggest category</button>

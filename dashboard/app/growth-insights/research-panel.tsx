@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useState } from "react";
 import { refreshResearch } from "./actions";
 import type { Research } from "./types";
+import { objectiveLabels } from "../objectives";
 
 const objectives = {
+  ...objectiveLabels,
   slow_hours: "Busier slow hours",
   basket_value: "Higher average basket value",
   repeat_visits: "More repeat visits",

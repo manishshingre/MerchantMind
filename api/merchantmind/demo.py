@@ -51,7 +51,7 @@ class TransactionItem(BaseModel):
 
 class Transaction(BaseModel):
     id: int
-    customer_id: str
+    customer_id: str | None
     occurred_at: AwareDatetime
     items: list[TransactionItem]
 
@@ -60,7 +60,8 @@ class StockObservation(BaseModel):
     item_id: str
     observed_at: AwareDatetime
     quantity_on_hand: int
-    sell_by_at: AwareDatetime
+    sell_by_at: AwareDatetime | None = None
+    markdown_ends_at: AwareDatetime | None = None
     merchant_confirmed: bool
 
 
@@ -130,9 +131,9 @@ def reset_demo(merchant_id: str, request: ResetDemo, db: Database) -> DemoClock:
         find_merchant(connection, merchant_id, write=True)
         for table in (
             models.delivery_events, models.assignments, models.campaign_results, models.campaigns,
-            models.decisions, models.recommendations, models.opportunities, models.learning,
+            models.decisions, models.recommendations, models.opportunities, models.learning, models.offer_posteriors,
             models.audit_events, models.guardrail_versions, models.profile_versions,
-            models.transaction_items, models.transactions, models.stock_observations,
+            models.transaction_items, models.transactions, models.stock_observations, models.recorded_waste,
             models.customers, models.catalogue_items, models.operating_hours, models.demo_clocks,
         ):
             connection.execute(delete(table).where(table.c.merchant_id == merchant_id))
@@ -174,7 +175,7 @@ def read_transactions(
         ]
 
 
-@router.get("/{merchant_id}/stock-observations")
+@router.get("/{merchant_id}/stock-observations", response_model_exclude_none=True)
 def read_stock(merchant_id: str, db: Database) -> list[StockObservation]:
     observations = models.stock_observations
     with db.connect() as connection:

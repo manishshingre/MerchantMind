@@ -19,6 +19,11 @@ OBJECTIVE_LABELS = {
     "basket_value": "increase the average basket value",
     "repeat_visits": "encourage repeat visits",
     "reduce_waste": "reduce waste or unused capacity",
+    "revenue": "increase net sales",
+    "margins": "improve contribution margins",
+    "reactivation": "reactivate lapsed customers",
+    "cross_selling": "cross-sell complementary items or services",
+    "retention": "retain recent repeat customers",
 }
 RESEARCH_TIMEOUT = 45.0
 MAX_RETRY_DELAY = 30.0

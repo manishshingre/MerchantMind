@@ -51,7 +51,7 @@ catalogue_items = Table(
     Column("name", String(120), nullable=False),
     Column("kind", String(16), nullable=False),
     Column("price_paise", Integer, nullable=False),
-    Column("cost_paise", Integer, nullable=False),
+    Column("cost_paise", Integer),
     CheckConstraint("kind IN ('product', 'service')", name="valid_catalogue_kind"),
     CheckConstraint("price_paise >= 0 AND cost_paise >= 0", name="nonnegative_catalogue_money"),
 )
@@ -70,7 +70,7 @@ transactions = Table(
     metadata,
     merchant_key(),
     Column("id", Integer, primary_key=True, autoincrement=False),
-    Column("customer_id", String(64), nullable=False),
+    Column("customer_id", String(64)),
     Column("occurred_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(["merchant_id", "customer_id"], ["customers.merchant_id", "customers.id"]),
     Index("ix_transactions_merchant_time", "merchant_id", "occurred_at", "id"),
@@ -105,14 +105,27 @@ stock_observations = Table(
     Column("item_id", String(64), primary_key=True),
     Column("observed_at", DateTime(timezone=True), primary_key=True),
     Column("quantity_on_hand", Integer, nullable=False),
-    Column("sell_by_at", DateTime(timezone=True), nullable=False),
+    Column("sell_by_at", DateTime(timezone=True)),
+    Column("markdown_ends_at", DateTime(timezone=True)),
     Column("merchant_confirmed", Boolean, nullable=False),
     ForeignKeyConstraint(
         ["merchant_id", "item_id"], ["catalogue_items.merchant_id", "catalogue_items.id"]
     ),
     CheckConstraint("quantity_on_hand >= 0", name="nonnegative_stock"),
     CheckConstraint("observed_at < sell_by_at", name="valid_sell_by"),
+    CheckConstraint("(sell_by_at IS NULL) <> (markdown_ends_at IS NULL)", name="one_stock_deadline"),
+    CheckConstraint("observed_at < markdown_ends_at", name="valid_markdown_end"),
     Index("ix_stock_observations_merchant_time", "merchant_id", "observed_at"),
+)
+
+recorded_waste = Table(
+    "recorded_waste", metadata,
+    Column("merchant_id", String(64), primary_key=True),
+    Column("item_id", String(64), primary_key=True),
+    Column("observed_at", DateTime(timezone=True), primary_key=True),
+    Column("quantity", Integer, nullable=False),
+    ForeignKeyConstraint(["merchant_id", "item_id"], ["catalogue_items.merchant_id", "catalogue_items.id"]),
+    CheckConstraint("quantity >= 0", name="nonnegative_recorded_waste"),
 )
 
 demo_clocks = Table(
@@ -276,6 +289,16 @@ campaign_results = Table(
     Column("measured_at", DateTime(timezone=True), nullable=False),
     Column("result", JSONB, nullable=False),
     ForeignKeyConstraint(["merchant_id", "campaign_id"], ["campaigns.merchant_id", "campaigns.id"]),
+)
+
+offer_posteriors = Table(
+    "offer_posteriors", metadata, merchant_key(),
+    Column("category_id", String(64), primary_key=True),
+    Column("objective", String(32), primary_key=True),
+    Column("arm", String(64), primary_key=True),
+    Column("wins", Integer, nullable=False),
+    Column("losses", Integer, nullable=False),
+    CheckConstraint("wins >= 0 AND losses >= 0", name="nonnegative_offer_outcomes"),
 )
 
 learning = Table(

@@ -1,11 +1,12 @@
 "use client";
 
+import { CopyPreview } from "./copy-preview";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 import type { Profile } from "../business-profile/types";
 import { runAction } from "./actions";
-import type { Audit, Campaign, Forecast, Inbox, Merchant, Recommendation, Tab } from "./types";
+import type { Audit, Campaign, Forecast, Inbox, Merchant, Recommendation, SwitchbackSlot, Tab } from "./types";
 
 const panel = "min-w-0 rounded-xl border border-emerald-950/10 bg-white p-4 sm:p-6";
 const primary = "rounded-md bg-emerald-900 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60";
@@ -70,11 +71,23 @@ function AuditTrail({ entries }: { entries: Audit[] }) {
   );
 }
 
+function SlotSchedule({ slots }: { slots: SwitchbackSlot[] }) {
+  if (!slots.length) return null;
+  return <details className="mt-3 rounded-lg border border-emerald-950/10 p-3 text-sm">
+    <summary className="cursor-pointer font-medium">Time-slot switchback schedule</summary>
+    <ul className="mt-2 grid gap-1">
+      {slots.map((slot) => <li key={slot.starts_at}>
+        Pair {slot.pair} · {slot.arm === "treatment" ? "Treatment offer" : "Control"} · {localDate(slot.starts_at)} to {localDate(slot.ends_at)} IST
+      </li>)}
+    </ul>
+  </details>;
+}
+
 type Action = Parameters<typeof runAction>[1];
 type Decision = Extract<Action, { kind: "decision" }>;
 type Run = (action: Action, success: string) => Promise<void>;
 
-function OfferCard({ item, run, busy }: { item: Recommendation; run: Run; busy: boolean }) {
+function OfferCard({ merchantId, item, run, busy }: { merchantId: string; item: Recommendation; run: Run; busy: boolean }) {
   const { candidate, forecast } = item;
   const [scenario, setScenario] = useState("profitable");
   const keys = useRef(new Map<string, string>());
@@ -87,7 +100,11 @@ function OfferCard({ item, run, busy }: { item: Recommendation; run: Run; busy: 
     const key = keys.current.get(signature) ?? crypto.randomUUID();
     keys.current.set(signature, key);
     await run({ kind: "decision", id: item.id, version: item.version, key, decision, ...changes },
-      { approve: "Campaign scheduled with treatment and holdout assignments.", edit: "New version saved. Review it before approval.", reject: "Recommendation rejected." }[decision]);
+      {
+        approve: candidate.switchback_slots?.length ? "Campaign scheduled with matched treatment and control slots."
+          : "Campaign scheduled with treatment and holdout assignments.",
+        edit: "New version saved. Review it before approval.", reject: "Recommendation rejected.",
+      }[decision]);
   }
 
   function edit(event: FormEvent<HTMLFormElement>) {
@@ -110,8 +127,12 @@ function OfferCard({ item, run, busy }: { item: Recommendation; run: Run; busy: 
         <Stat label="Offer price" value={rupees(offerPrice)} />
         <Stat label="Unit cost" value={rupees(unitCost)} />
         <Stat label="Redemption cap" value={candidate.redemption_cap} />
-        <Stat label="Audience" value={{ all_opted_in: "Opted-in customers", repeat: "Repeat buyers", lapsed: "Lapsed customers" }[candidate.segment] ?? candidate.segment} />
+        <Stat label="Audience" value={candidate.switchback_slots?.length ? "Public offer in treatment slots" : ({
+          all_opted_in: "Opted-in customers", repeat: "Repeat buyers",
+          recent_repeat: "Recent repeat buyers", lapsed: "Lapsed customers",
+        }[candidate.segment] ?? candidate.segment)} />
       </dl>
+      <SlotSchedule slots={candidate.switchback_slots ?? []} />
       <ForecastSummary forecast={forecast} />
       <details className="mt-3 rounded-lg border border-emerald-950/10 p-3 text-sm">
         <summary className="cursor-pointer font-medium">Evidence and assumptions</summary>
@@ -154,28 +175,32 @@ function OfferCard({ item, run, busy }: { item: Recommendation; run: Run; busy: 
           </details>
         </div>
       )}
+      <CopyPreview merchantId={merchantId} kind="offer" reference={item.id} version={item.version} />
       <AuditTrail entries={item.audit} />
     </article>
   );
 }
 
-function CampaignCard({ campaign, run, busy }: { campaign: Campaign; run: Run; busy: boolean }) {
+function CampaignCard({ merchantId, campaign, run, busy }: { merchantId: string; campaign: Campaign; run: Run; busy: boolean }) {
   const { result } = campaign;
+  const slots = campaign.snapshot.candidate.switchback_slots ?? [];
+  const switchback = slots.length > 0;
   const active = campaign.status === "scheduled" || campaign.status === "running";
   return (
     <article className={panel}>
       <h2 className="text-lg font-semibold">{campaign.snapshot.candidate.title}</h2>
       <p className="mt-1 text-sm text-slate-700">
-        <span className="capitalize">{campaign.status}</span> · Simulated delivery · Version {campaign.snapshot.version}
+        <span className="capitalize">{campaign.status}</span> · {switchback ? "Simulated time-slot switchback" : "Simulated delivery"} · Version {campaign.snapshot.version}
       </p>
       <p className="mt-1 text-sm">{localDate(campaign.starts_at)} to {localDate(campaign.ends_at)} IST</p>
       <dl className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Treatment assigned" value={campaign.treatment_count} />
-        <Stat label="Holdout assigned" value={campaign.holdout_count} />
-        <Stat label="Simulated sends" value={campaign.delivered_count} />
+        <Stat label={switchback ? "Treatment slots" : "Treatment assigned"} value={campaign.treatment_count} />
+        <Stat label={switchback ? "Control slots" : "Holdout assigned"} value={campaign.holdout_count} />
+        <Stat label={switchback ? "Activated treatment slots" : "Simulated sends"} value={switchback ? campaign.activated_slots ?? 0 : campaign.delivered_count} />
         <Stat label="Budget at approval" value={rupees(campaign.budget_paise)} />
       </dl>
-      <p className="mt-2 text-sm text-slate-700">Minimum sample {campaign.minimum_per_arm} assigned buyers per group.</p>
+      <p className="mt-2 text-sm text-slate-700">Minimum sample {campaign.minimum_per_arm} {switchback ? "matched slot pairs." : "assigned buyers per group."}</p>
+      <SlotSchedule slots={slots} />
       <ForecastSummary forecast={campaign.snapshot.forecast} />
       {result && (
         <section className="mt-3 rounded-lg border border-emerald-950/10 p-3">
@@ -184,8 +209,11 @@ function CampaignCard({ campaign, run, busy }: { campaign: Campaign; run: Run; b
           <dl className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3">
             <Stat label="Estimated total incremental profit" value={rupees(result.estimated_total_profit_paise)} />
             <Stat label="Estimated total incremental revenue" value={rupees(result.estimated_total_revenue_paise)} />
-            <Stat label="Profit difference per assigned buyer" value={rupees(result.difference_per_customer_paise)} />
-            <Stat label="95% interval per assigned buyer" value={`${rupees(result.ci95_low_paise)} to ${rupees(result.ci95_high_paise)}`} />
+            <Stat label={switchback ? "Profit difference per slot" : "Profit difference per assigned buyer"}
+              value={rupees(switchback ? result.difference_per_slot_paise ?? null : result.difference_per_customer_paise)} />
+            <Stat label={switchback ? "95% interval per slot" : "95% interval per assigned buyer"}
+              value={result.ci95_low_paise === null || result.ci95_high_paise === null ? "Unavailable" :
+                `${rupees(result.ci95_low_paise)} to ${rupees(result.ci95_high_paise)}`} />
             <Stat label="Discount spend" value={rupees(result.discount_spend_paise)} />
             <Stat label="Redemptions" value={result.redemptions} />
           </dl>
@@ -201,6 +229,7 @@ function CampaignCard({ campaign, run, busy }: { campaign: Campaign; run: Run; b
             onClick={() => void run({ kind: "stop", id: campaign.id }, "Campaign stopped.")}>Stop campaign</button>
         </div>
       )}
+      <CopyPreview key={campaign.status} merchantId={merchantId} kind="campaign" reference={campaign.id} />
       <AuditTrail entries={campaign.audit} />
     </article>
   );
@@ -273,9 +302,12 @@ export function Workspace({ tab, merchant, profile, inbox, campaigns }: {
           <div className="flex flex-wrap items-center gap-3">
             <button className={primary} type="button" disabled={busy}
               onClick={() => void run({ kind: "generate" }, "Recommendation ranking updated.")}>Generate recommendations</button>
-            <span className="text-sm text-slate-700">Ranked by expected incremental contribution profit</span>
+            <button className={secondary} type="button" disabled={busy}
+              onClick={() => void run({ kind: "generate", explore: true }, "Exploration selected an eligible offer for review.")}>
+              Explore eligible offers
+            </button>
           </div>
-          {inbox.recommendations.map((item) => <OfferCard key={`${item.id}:${item.version}`} item={item} run={run} busy={busy} />)}
+          {inbox.recommendations.map((item) => <OfferCard key={`${item.id}:${item.version}`} merchantId={merchant.id} item={item} run={run} busy={busy} />)}
           {inbox.blocked.length > 0 && (
             <details className={panel} open={!inbox.recommendations.length}>
               <summary className="cursor-pointer font-semibold">{inbox.recommendations.length ? "Eligibility checks" : "Why no offer is available"}</summary>
@@ -285,7 +317,7 @@ export function Workspace({ tab, merchant, profile, inbox, campaigns }: {
         </>
       )}
       {tab === "campaigns" && (
-        campaigns.length ? campaigns.map((campaign) => <CampaignCard key={campaign.id} campaign={campaign} run={run} busy={busy} />)
+        campaigns.length ? campaigns.map((campaign) => <CampaignCard key={campaign.id} merchantId={merchant.id} campaign={campaign} run={run} busy={busy} />)
           : <p className={panel}>Approve a recommendation to schedule the first campaign.</p>
       )}
       {tab === "guardrails" && (

@@ -24,25 +24,37 @@ from merchantmind.seed import (
 BASE = "/api/v1/demo/merchants"
 
 
-def test_fixture_rows_are_reproducible_and_cover_eight_weeks():
+def test_fixture_rows_are_reproducible_and_cover_the_expected_history():
     for fixture in FIXTURES:
         rows = fixture_rows(fixture)
         assert rows == fixture_rows(fixture)
         history = [
             order for order in rows[models.transactions] if order["occurred_at"] <= INITIAL_TIME
         ]
-        assert min(order["occurred_at"] for order in history) - HISTORY_START < timedelta(days=1)
+        history_start = INITIAL_TIME - timedelta(days=7) if fixture.id == "dairy-sparse" else HISTORY_START
+        assert timedelta(0) <= min(order["occurred_at"] for order in history) - history_start < timedelta(days=1)
         assert INITIAL_TIME - max(order["occurred_at"] for order in history) < timedelta(hours=1)
         for order in rows[models.transactions]:
             local_time = order["occurred_at"].astimezone(ZONE)
             assert local_time.weekday() in fixture.weekdays
             assert fixture.opens <= local_time.hour < fixture.closes
-        assert {row["marketing_consent"] for row in rows[models.customers]} == {True, False}
-        if fixture.id == "bakery":
+        if fixture.anonymous:
+            assert not rows[models.customers]
+            assert all(order["customer_id"] is None for order in history)
+        else:
+            assert {row["marketing_consent"] for row in rows[models.customers]} == {True, False}
+        if fixture.id in ("bakery", "dairy"):
             assert any(
                 row["merchant_confirmed"] and row["observed_at"] <= INITIAL_TIME < row["sell_by_at"]
                 for row in rows[models.stock_observations]
             )
+        elif fixture.id == "apparel":
+            assert any(
+                row["merchant_confirmed"] and row["observed_at"] <= INITIAL_TIME < row["markdown_ends_at"]
+                for row in rows[models.stock_observations]
+            )
+        else:
+            assert not rows[models.stock_observations]
 
 
 def test_demo_mode_disables_routes_and_seed(monkeypatch):
@@ -70,7 +82,9 @@ def test_merchant_clock_advances_without_duplicates(seeded_database, monkeypatch
     after = {"after": INITIAL_TIME.isoformat(), "limit": 200}
     target = {"as_of": (INITIAL_TIME + timedelta(days=1)).isoformat()}
     with TestClient(app) as client:
-        assert {row["id"] for row in client.get(BASE).json()} == {"bakery", "salon"}
+        assert {row["id"] for row in client.get(BASE).json()} == {
+            "bakery", "salon", "cafe", "restaurant", "dairy", "dairy-sparse", "kirana", "apparel", "bakery-switchback",
+        }
         assert client.get(f"{BASE}/unknown/clock").status_code == 404
         bakery = f"{BASE}/bakery"
         salon = f"{BASE}/salon"

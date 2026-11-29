@@ -1,3 +1,5 @@
+import type { Objective } from "../objectives";
+
 export type HourlyBaseline = {
   hour: number;
   open_hours: number;
@@ -34,7 +36,7 @@ export type Research = {
   status: "category_required" | "not_searched" | "ready" | "expired" | "provider_unavailable";
   provenance: "live" | "cached" | "curated" | null;
   category_name: string | null;
-  objective: "slow_hours" | "basket_value" | "repeat_visits" | "reduce_waste" | null;
+  objective: Objective | null;
   provider: string | null;
   retrieved_at: string | null;
   strategies: { title: string; summary: string; source_title: string; source_url: string | null }[];

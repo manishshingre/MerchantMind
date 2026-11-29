@@ -10,7 +10,7 @@ export type CatalogueItem = {
   name: string;
   kind: "product" | "service";
   price_paise: number;
-  cost_paise: number;
+  cost_paise: number | null;
 };
 
 export type OperatingHours = {

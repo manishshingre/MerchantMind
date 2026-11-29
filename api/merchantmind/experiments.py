@@ -4,12 +4,13 @@ from random import Random
 from statistics import mean
 from typing import Literal
 
-from pydantic import BaseModel
-from sqlalchemy import and_, select
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, func, select
 from sqlalchemy.engine import Connection
 
 from . import models
 from .offers import Candidate, stable_seed
+from .time_slots import treatment_caps
 
 
 Scenario = Literal["profitable", "loss", "inconclusive"]
@@ -30,6 +31,7 @@ class Measurement(BaseModel):
     discount_spend_paise: int
     redemptions: int
     next_action: str
+    difference_per_slot_paise: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def measure(
@@ -117,4 +119,69 @@ def measure(
         estimated_total_profit_paise=total_profit, estimated_total_revenue_paise=total_revenue,
         discount_spend_paise=len(redeemers) * candidate.discount_paise, redemptions=len(redeemers),
         next_action=next_action,
+    )
+
+
+def measure_switchback(
+    connection: Connection, merchant_id: str, campaign_id: str, candidate: Candidate,
+    activated: set[datetime], minimum_pairs: int, scenario: Scenario,
+    integrity: str | None = None, cutoff: datetime | None = None,
+) -> Measurement:
+    orders, lines = models.transactions, models.transaction_items
+    pairs: dict[int, dict[str, tuple[int, int, int]]] = defaultdict(dict)
+    caps = treatment_caps(candidate.switchback_slots, candidate.redemption_cap)
+    for slot in candidate.switchback_slots:
+        if cutoff is not None and slot.ends_at > cutoff:
+            continue
+        if slot.arm == "treatment" and slot.starts_at not in activated:
+            continue
+        revenue, profit, records = connection.execute(select(
+            func.coalesce(func.sum(lines.c.quantity * lines.c.unit_price_paise), 0),
+            func.coalesce(func.sum(lines.c.quantity * (lines.c.unit_price_paise - lines.c.unit_cost_paise)), 0),
+            func.count(),
+        ).select_from(orders).join(lines, and_(
+            lines.c.merchant_id == orders.c.merchant_id, lines.c.transaction_id == orders.c.id,
+        )).where(
+            orders.c.merchant_id == merchant_id, orders.c.occurred_at >= slot.starts_at, orders.c.occurred_at < slot.ends_at,
+        )).one()
+        # The demo overlays synthetic responses only in activated treatment slots with itemized data.
+        redemptions = caps[slot.starts_at] if slot.arm == "treatment" and records and scenario != "inconclusive" else 0
+        adjustment = candidate.offer_price - candidate.unit_cost if scenario == "profitable" else -max(candidate.unit_cost, 1000)
+        if records:
+            pairs[slot.pair][slot.arm] = (
+                revenue + redemptions * candidate.offer_price, profit + redemptions * adjustment, redemptions,
+            )
+
+    comparable = [(arms["treatment"], arms["control"]) for arms in pairs.values() if len(arms) == 2]
+    differences = [treatment[1] - control[1] for treatment, control in comparable]
+    total_revenue = sum(treatment[0] - control[0] for treatment, control in comparable)
+    redemptions = sum(arms["treatment"][2] for arms in pairs.values() if "treatment" in arms)
+    low = high = None
+    if len(differences) >= minimum_pairs:
+        rng = Random(stable_seed(merchant_id, campaign_id, "paired bootstrap"))
+        bootstrap = sorted(mean(rng.choices(differences, k=len(differences))) for _ in range(1200))
+        low, high = round(bootstrap[29]), round(bootstrap[1170])
+
+    if integrity:
+        outcome, reason = "inconclusive", integrity
+    elif low is None:
+        outcome, reason = "inconclusive", f"Fewer than {minimum_pairs} complete matched slot pairs have itemized results."
+    elif low <= 0 <= high:
+        outcome, reason = "inconclusive", "The paired 95% interval spans zero."
+    elif low > 0:
+        outcome, reason = "profitable", "The paired 95% interval is above zero."
+    else:
+        outcome, reason = "loss", "The paired 95% interval is below zero."
+    measured = outcome != "inconclusive"
+    return Measurement(
+        outcome=outcome, reason=reason, treatment_count=len(comparable), holdout_count=len(comparable),
+        treatment_profit_per_customer_paise=None, holdout_profit_per_customer_paise=None,
+        difference_per_customer_paise=None,
+        difference_per_slot_paise=round(mean(differences)) if low is not None and not integrity else None,
+        ci95_low_paise=low if not integrity else None, ci95_high_paise=high if not integrity else None,
+        estimated_total_profit_paise=sum(differences) if measured else None,
+        estimated_total_revenue_paise=total_revenue if measured else None,
+        discount_spend_paise=redemptions * candidate.discount_paise, redemptions=redemptions,
+        next_action="Review the matched windows before proposing another offer." if measured else
+        "Collect a complete set of comparable time slots before applying the result.",
     )

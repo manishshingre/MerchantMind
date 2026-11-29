@@ -10,7 +10,10 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
 Money = Annotated[int, Field(ge=0, le=2_000_000_000)]
 BasisPoints = Annotated[int, Field(ge=0, le=10_000)]
-Objective = Literal["slow_hours", "basket_value", "repeat_visits", "reduce_waste"]
+Objective = Literal[
+    "slow_hours", "basket_value", "repeat_visits", "reduce_waste",
+    "revenue", "margins", "reactivation", "cross_selling", "retention",
+]
 
 
 class OfferLimits(BaseModel):
@@ -40,7 +43,7 @@ class CatalogueItem(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
     kind: Literal["product", "service"]
     price_paise: Money
-    cost_paise: Money
+    cost_paise: Money | None = None
 
 
 class ProfileFields(BaseModel):

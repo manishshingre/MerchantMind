@@ -13,22 +13,33 @@ from merchantmind.seed import FIXTURES, HISTORY_START, INITIAL_TIME, fixture_row
 def test_insights_match_seeded_transactions_and_follow_the_merchant_clock(seeded_database, monkeypatch):
     monkeypatch.setattr(config, "DEMO_MODE", True)
     monkeypatch.setitem(app.dependency_overrides, get_engine, lambda: seeded_database)
-    planted = [({"croissant", "coffee"}, 15), ({"haircut", "beard-trim"}, 14)]
+    planted = {
+        "bakery": ({"croissant", "coffee"}, 15),
+        "bakery-switchback": ({"croissant", "coffee"}, 15),
+        "salon": ({"haircut", "beard-trim"}, 14),
+        "cafe": ({"sandwich", "espresso"}, 15),
+        "restaurant": ({"paneer-wrap", "lime-soda"}, 16),
+        "dairy": ({"milk", "curd"}, 15),
+        "kirana": ({"rice", "dal"}, 15),
+        "apparel": ({"shirt", "belt"}, 15),
+    }
 
     with TestClient(app) as client:
         initial = {}
-        for fixture, (pair, slow_hour) in zip(FIXTURES, planted, strict=True):
+        for fixture in FIXTURES:
             response = client.get(f"/api/v1/merchants/{fixture.id}/insights")
             assert response.status_code == 200, response.text
             report = initial[fixture.id] = response.json()
-            baseline = report["slow_slots"][0]
-            assert baseline["hour"] == slow_hour
-            assert baseline["orders_per_open_hour"] == 1
-            assert baseline["order_count"] == baseline["open_hours"] > 0
-            affinity = report["item_affinities"][0]
-            assert set(affinity["item_ids"]) == pair
-            assert affinity["together_orders"] > 5
-            assert affinity["lift"] > 1
+            if fixture.id != "dairy-sparse":
+                pair, slow_hour = planted[fixture.id]
+                baseline = report["slow_slots"][0]
+                assert baseline["hour"] == slow_hour
+                assert baseline["orders_per_open_hour"] == 1
+                assert baseline["order_count"] == baseline["open_hours"] > 0
+                affinity = report["item_affinities"][0]
+                assert set(affinity["item_ids"]) == pair
+                assert affinity["together_orders"] > 5
+                assert affinity["lift"] > 1
             assert report["source"] == "synthetic_demo"
 
             rows = fixture_rows(fixture)

@@ -14,9 +14,15 @@ from .campaign_workflow import (
 )
 from .demo import Database, get_clock, require_demo_mode
 from .experiments import Scenario
-from .offers import LOW_SAMPLE_PER_ARM, TARGET_PER_ARM, Candidate, Forecast, eligible_customers, generate_candidates, guardrail_issues, score, stable_seed
+from .exploration import explore_offers
+from .insights import LOOKBACK, read_orders
+from .offers import (
+    LOW_SAMPLE_PER_ARM, TARGET_PER_ARM, Candidate, Forecast, eligible_customers, generate_candidates,
+    guardrail_issues, score, stable_seed, switchback_forecast_size,
+)
 from .profile_schemas import BasisPoints
 from .profiles import find_merchant, load_profile
+from .time_slots import customer_assignment_reliable
 
 
 router = APIRouter(prefix="/api/v1/merchants", tags=["recommendations and campaigns"], dependencies=[Depends(require_demo_mode)])
@@ -37,6 +43,10 @@ class Inbox(BaseModel):
     opportunity_id: str | None = None
     blocked: list[str] = Field(default_factory=list)
     recommendations: list[Recommendation] = Field(default_factory=list)
+
+
+class GenerateOffers(BaseModel):
+    explore: bool = False
 
 
 class OfferDecision(BaseModel):
@@ -99,7 +109,7 @@ def list_recommendations(merchant_id: str, db: Database) -> Inbox:
 
 
 @router.post("/{merchant_id}/recommendations/generate")
-def generate(merchant_id: str, db: Database) -> Inbox:
+def generate(merchant_id: str, db: Database, request: GenerateOffers | None = None) -> Inbox:
     with db.begin() as connection:
         profile = load_profile(connection, find_merchant(connection, merchant_id, write=True))
         clock = get_clock(connection, merchant_id)
@@ -112,6 +122,8 @@ def generate(merchant_id: str, db: Database) -> Inbox:
             else:
                 feasible.append((candidate, forecast))
         ranked, blocked = feasible, sorted(set(blocked))
+        if request and request.explore:
+            ranked = explore_offers(connection, merchant_id, clock.as_of, ranked)
         if not ranked and not blocked:
             blocked = ["No offer fits the current preferences, budget reservations and campaign windows."]
         opportunities, recommendations = models.opportunities, models.recommendations
@@ -178,14 +190,23 @@ def decide(merchant_id: str, recommendation_id: str, request: OfferDecision, db:
         if request.action != "reject":
             issues = guardrail_issues(connection, profile, candidate, as_of)
             issues.extend(reservation_issues(connection, profile, candidate))
-            audience = eligible_customers(connection, merchant_id, candidate.segment, as_of, candidate.starts_at)
-            arm_limit = LOW_SAMPLE_PER_ARM if request.action == "approve" and request.scenario == "inconclusive" else TARGET_PER_ARM
-            size = min(len(audience) // 2, arm_limit)
+            history = read_orders(connection, merchant_id, as_of - LOOKBACK, as_of)
+            if bool(candidate.switchback_slots) == customer_assignment_reliable(history):
+                issues.append("Customer assignment reliability changed. Generate a new recommendation.")
+            if candidate.switchback_slots:
+                audience = []
+                size = switchback_forecast_size(candidate)
+            else:
+                audience = eligible_customers(connection, merchant_id, candidate.segment, as_of, candidate.starts_at, history)
+                arm_limit = LOW_SAMPLE_PER_ARM if request.action == "approve" and request.scenario == "inconclusive" else TARGET_PER_ARM
+                size = min(len(audience) // 2, arm_limit)
             forecast = score(candidate, size)
             if size < 2:
                 issues.append("Too few eligible customers to form two experiment groups.")
             if forecast.incremental_profit_paise <= 0 or forecast.positive_profit_probability < .70:
                 issues.append("The positive contribution-profit gate failed.")
+            if candidate.strategy == "objective_revenue" and forecast.incremental_revenue_paise <= 0:
+                issues.append("Expected incremental revenue must increase.")
             if issues:
                 raise HTTPException(409, " ".join(issues))
             if request.action == "approve":

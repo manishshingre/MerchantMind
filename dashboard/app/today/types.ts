@@ -1,6 +1,7 @@
 export type Clock = { as_of: string; available_through: string };
 export type Merchant = Clock & { id: string; name: string; timezone: string };
-export type Tab = "today" | "recommendations" | "campaigns" | "guardrails";
+export type Tab = "today" | "recommendations" | "campaigns" | "guardrails" | "partner" | "scorecard";
+export type SwitchbackSlot = { pair: number; arm: "treatment" | "control"; starts_at: string; ends_at: string };
 
 export type Candidate = {
   strategy: string;
@@ -20,6 +21,7 @@ export type Candidate = {
     learning_preference: number;
   };
   evidence: { detail: string; source: string; source_url: string | null }[];
+  switchback_slots?: SwitchbackSlot[];
 };
 
 export type Forecast = {
@@ -48,6 +50,7 @@ export type Measurement = {
   outcome: string;
   reason: string;
   difference_per_customer_paise: number | null;
+  difference_per_slot_paise?: number;
   ci95_low_paise: number | null;
   ci95_high_paise: number | null;
   estimated_total_profit_paise: number | null;
@@ -70,6 +73,7 @@ export type Campaign = {
   treatment_count: number;
   holdout_count: number;
   delivered_count: number;
+  activated_slots?: number;
   delivery_mode: "simulated";
   result: Measurement | null;
   audit: Audit[];
